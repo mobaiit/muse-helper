@@ -408,13 +408,33 @@ class MuseHelper
         // Never replay a stale command left over from before a reboot/restart.
         try { File.WriteAllText(CmdFile, ""); } catch { }
         string last = "";
+        // Event-driven wakeup: the OS tells us when the command file changes,
+        // so the thread sleeps instead of polling. A slow 5s fallback poll
+        // covers any missed event.
+        var wake = new AutoResetEvent(false);
+        FileSystemWatcher watcher = null;
+        try
+        {
+            watcher = new FileSystemWatcher(Docs, Path.GetFileName(CmdFile));
+            watcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName;
+            watcher.Changed += delegate { wake.Set(); };
+            watcher.Created += delegate { wake.Set(); };
+            watcher.Renamed += delegate { wake.Set(); };
+            watcher.EnableRaisingEvents = true;
+        }
+        catch { watcher = null; }
         while (true)
         {
+            // Sleep until the file changes (or the 5s fallback fires).
+            wake.WaitOne(5000);
+            // Debounce: let the writer finish before reading.
+            Thread.Sleep(50);
             try
             {
                 if (File.Exists(CmdFile))
                 {
                     string raw = File.ReadAllText(CmdFile);
+                    if (raw.Trim().Length == 0) last = "";
                     if (raw.Trim().Length > 0 && raw != last)
                     {
                         last = raw;
@@ -562,7 +582,6 @@ class MuseHelper
                 }
             }
             catch { }
-            Thread.Sleep(200);
         }
     }
 }
