@@ -1266,6 +1266,13 @@ partial class MuseHelper
         refresh();
         form.Show();
         form.Activate();
+        form.BringToFront();
+        if (PendingStartupToast != null)
+        {
+            string startupToast = PendingStartupToast;
+            PendingStartupToast = null;
+            showToast("Muse小助手", startupToast, ToastKind.Success);
+        }
     }
 
     static bool ConfirmUpdate(string latest)
