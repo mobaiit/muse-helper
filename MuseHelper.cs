@@ -9,6 +9,9 @@ using System.Threading;
 using System.Windows.Forms;
 using System.Reflection;
 using System.Net;
+using System.Net.Sockets;
+using System.Net.Security;
+using System.Text;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Collections.Generic;
@@ -16,8 +19,8 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.0.4.0")]
-[assembly: AssemblyFileVersion("1.0.4.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 class MuseHelper
 {
@@ -45,6 +48,9 @@ class MuseHelper
     // 先写临时名再改名进来，避免读到写一半的文件。执行完同名 .done 是回执。
     static string QueueDir { get { return Path.Combine(Docs, "muse-helper-queue"); } }
     static string ProcessedFile { get { return Path.Combine(Docs, "muse-helper-processed.txt"); } }
+    static string MqttConfigFile { get { return Path.Combine(Docs, "muse-helper-mqtt.json"); } }
+    static readonly object BatchLock = new object();
+    static HashSet<string> ProcessedIds = null;
     static readonly object LogLock = new object();
 
     // 不打扰与托盘状态
@@ -220,7 +226,7 @@ class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(Docs, "MuseHelper.exe"); } }
-    const string Version = "1.0.4";
+    const string Version = "1.1.0";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(Docs, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -272,6 +278,21 @@ class MuseHelper
                   IsValidBatchId("a.B_1-2") && !IsValidBatchId("bad id!") && !IsValidBatchId("") &&
                   ReceiptResult(2, 0) == "ok" && ReceiptResult(0, 2) == "fail" &&
                   ReceiptResult(1, 1) == "partial";
+        try
+        {
+            var cfg = NewMqttConfig();
+            var parsed = ParseMqttConfig(MqttConfigToJson(cfg));
+            byte[] key = Convert.FromBase64String(cfg.Key);
+            string wire = MqttEncrypt("#id t1\r\nstatus", key);
+            bool cryptoOk = MqttDecrypt(wire, key) == "#id t1\r\nstatus";
+            bool tamperRejected = false;
+            try { MqttDecrypt(wire.Substring(0, wire.Length - 4) + "AAAA", key); }
+            catch { tamperRejected = true; }
+            ok = ok && parsed.Topic == cfg.Topic && parsed.Key == cfg.Key &&
+                 parsed.Broker == cfg.Broker && parsed.Port == cfg.Port &&
+                 cryptoOk && tamperRejected;
+        }
+        catch { ok = false; }
         try
         {
             File.WriteAllText(Path.Combine(Docs, "muse-helper-selftest.txt"),
@@ -356,6 +377,9 @@ class MuseHelper
                 tray.ShowBalloonTip(3000, "Muse小助手", turnOn ? "自动更新已开启，有新版会静默切换" : "自动更新已关闭，只提示不自动装", ToolTipIcon.Info);
             };
             menu.Items.Add(autoUpdateItem);
+            var mqttItem = new ToolStripMenuItem("MQTT 设置…");
+            mqttItem.Click += delegate { ShowMqttSettings(); };
+            menu.Items.Add(mqttItem);
             var checkItem = new ToolStripMenuItem("检查更新");
             checkItem.Click += delegate { CheckForUpdate(true); };
             menu.Items.Add(checkItem);
@@ -380,6 +404,9 @@ class MuseHelper
             var t = new Thread(Loop);
             t.IsBackground = true;
             t.Start();
+            var mqttThread = new Thread(MqttLoop);
+            mqttThread.IsBackground = true;
+            mqttThread.Start();
             Application.Run();
             return;
         }
@@ -885,7 +912,7 @@ class MuseHelper
                 File.WriteAllText(Path.Combine(Docs, "muse-helper-out.txt"),
                     "version=" + Version + "\r\nautostart=" + AutostartCache + "\r\nautoupdate=" + AutoUpdateEnabled() +
                     "\r\nscreen=" + b.Width + "x" + b.Height +
-                    "\r\npaused=" + Paused + "\r\nstate=" + CurrentState +
+                    "\r\npaused=" + Paused + "\r\nstate=" + CurrentState + "\r\nmqtt=" + MqttState +
                     "\r\nqueue=" + PendingQueueFiles().Length + "\r\n");
             }
             else
@@ -942,7 +969,7 @@ class MuseHelper
                 {
                     var enc = ImageCodecInfo.GetImageEncoders()[1];
                     var par = new EncoderParameters(1);
-                    par.Param[0] = new EncoderParameter(Encoder.Quality, 80L);
+                    par.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 80L);
                     small.Save(ShotFile, enc, par);
                 }
             }
@@ -956,6 +983,11 @@ class MuseHelper
     // 执行一批指令，返回回执文本。暂停中且批次里有 status 以外的指令时返回 null，
     // 调用方保留原文件不消费，等恢复后按原顺序执行。
     static string ExecuteBatch(string raw, string source, HashSet<string> processedIds)
+    {
+        lock (BatchLock) { return ExecuteBatchInner(raw, source, processedIds); }
+    }
+
+    static string ExecuteBatchInner(string raw, string source, HashSet<string> processedIds)
     {
         var lines = new List<string>(raw.Split(new char[] { '\r', '\n' }));
         string id; int timeoutMs; bool keepFocus; bool waitUser; List<string> commands;
@@ -1029,7 +1061,8 @@ class MuseHelper
         try { File.WriteAllText(CmdFile, ""); } catch { }
         try { Directory.CreateDirectory(QueueDir); } catch { }
         Log("START v" + Version);
-        var processedIds = LoadProcessedIds();
+        ProcessedIds = LoadProcessedIds();
+        var processedIds = ProcessedIds;
         // Event-driven wakeup: the OS tells us when the command file or a
         // queue file changes, so the thread sleeps instead of polling.
         // A slow 5s fallback poll covers any missed event.
@@ -1114,4 +1147,590 @@ class MuseHelper
             catch (Exception ex) { Log("LOOP error: " + ex.Message); }
         }
     }
+    // ---------- MQTT 可选通道 ----------
+    // 文件通道是兜底，永远可用；MQTT 是可选的快通道：小助手主动外连 broker，
+    // 智能体读 Documents 里的 muse-helper-mqtt.json 拿到 broker/主题/密钥后发指令。
+    // 首次启动自动随机生成主题和密钥并写好配置文件，不用注册账号、不用手动配。
+    // 指令和回执都用密钥 AES-CBC 加密 + HMAC-SHA256 签名，公共 broker 上也只是乱码；
+    // 带 #id 去重和 #ts 时间戳防重放。配置可在托盘「MQTT 设置」里改，保存即重连。
+
+    class MqttConfig
+    {
+        public bool Enabled = true;
+        public string Broker = "broker.emqx.io";
+        public int Port = 1883;
+        public bool Tls = false;
+        public string Username = "";
+        public string Password = "";
+        public string Topic = "";
+        public string Key = "";
+    }
+
+    static string RandomToken(int bytes)
+    {
+        byte[] b = new byte[bytes];
+        using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(b);
+        return Convert.ToBase64String(b).Replace("+", "").Replace("/", "").Replace("=", "")
+            .Replace("0", "a").Replace("1", "b").ToLowerInvariant();
+    }
+
+    static MqttConfig NewMqttConfig()
+    {
+        byte[] key = new byte[32];
+        using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(key);
+        var cfg = new MqttConfig();
+        cfg.Topic = "muse-helper/" + RandomToken(12);
+        cfg.Key = Convert.ToBase64String(key);
+        return cfg;
+    }
+
+    static string JsonEscape(string s)
+    {
+        return (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"")
+            .Replace("\r", "\\r").Replace("\n", "\\n");
+    }
+
+    static string MqttConfigToJson(MqttConfig c)
+    {
+        return "{\r\n" +
+            "  \"enabled\": " + (c.Enabled ? "true" : "false") + ",\r\n" +
+            "  \"broker\": \"" + JsonEscape(c.Broker) + "\",\r\n" +
+            "  \"port\": " + c.Port + ",\r\n" +
+            "  \"tls\": " + (c.Tls ? "true" : "false") + ",\r\n" +
+            "  \"username\": \"" + JsonEscape(c.Username) + "\",\r\n" +
+            "  \"password\": \"" + JsonEscape(c.Password) + "\",\r\n" +
+            "  \"topic\": \"" + JsonEscape(c.Topic) + "\",\r\n" +
+            "  \"key\": \"" + JsonEscape(c.Key) + "\"\r\n" +
+            "}\r\n";
+    }
+
+    static string JsonGetString(string json, string name)
+    {
+        var m = Regex.Match(json, "\"" + name + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+        if (!m.Success) return null;
+        return m.Groups[1].Value.Replace("\\\"", "\"").Replace("\\r", "\r")
+            .Replace("\\n", "\n").Replace("\\\\", "\\");
+    }
+
+    static MqttConfig ParseMqttConfig(string json)
+    {
+        var c = new MqttConfig();
+        c.Enabled = !Regex.IsMatch(json, "\"enabled\"\\s*:\\s*false");
+        c.Tls = Regex.IsMatch(json, "\"tls\"\\s*:\\s*true");
+        string broker = JsonGetString(json, "broker");
+        if (!string.IsNullOrEmpty(broker)) c.Broker = broker;
+        var pm = Regex.Match(json, "\"port\"\\s*:\\s*(\\d+)");
+        if (pm.Success) c.Port = int.Parse(pm.Groups[1].Value);
+        c.Username = JsonGetString(json, "username") ?? "";
+        c.Password = JsonGetString(json, "password") ?? "";
+        c.Topic = JsonGetString(json, "topic") ?? "";
+        c.Key = JsonGetString(json, "key") ?? "";
+        return c;
+    }
+
+    // 读配置；不存在或缺主题/密钥时自动生成一份写好，智能体读这个文件就能接入。
+    static MqttConfig LoadOrCreateMqttConfig()
+    {
+        try
+        {
+            if (File.Exists(MqttConfigFile))
+            {
+                var cfg = ParseMqttConfig(File.ReadAllText(MqttConfigFile));
+                if (cfg.Topic.Length > 0 && cfg.Key.Length > 0) return cfg;
+                var fresh = NewMqttConfig();
+                fresh.Enabled = cfg.Enabled; fresh.Broker = cfg.Broker; fresh.Port = cfg.Port;
+                fresh.Tls = cfg.Tls; fresh.Username = cfg.Username; fresh.Password = cfg.Password;
+                File.WriteAllText(MqttConfigFile, MqttConfigToJson(fresh));
+                return fresh;
+            }
+        }
+        catch { }
+        var created = NewMqttConfig();
+        try { File.WriteAllText(MqttConfigFile, MqttConfigToJson(created)); } catch { }
+        return created;
+    }
+
+    static byte[] DeriveKey(byte[] key, string label)
+    {
+        using (var h = new HMACSHA256(key))
+            return h.ComputeHash(Encoding.UTF8.GetBytes(label));
+    }
+
+    // 线格式：v1.<iv b64>.<密文 b64>.<hmac b64>，先验签再解密。
+    static string MqttEncrypt(string plain, byte[] key)
+    {
+        byte[] iv = new byte[16];
+        using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(iv);
+        byte[] cipher;
+        using (var aes = Aes.Create())
+        {
+            aes.Key = DeriveKey(key, "muse-helper-enc");
+            aes.IV = iv;
+            aes.Mode = CipherMode.CBC;
+            aes.Padding = PaddingMode.PKCS7;
+            using (var enc = aes.CreateEncryptor())
+            {
+                byte[] data = Encoding.UTF8.GetBytes(plain);
+                cipher = enc.TransformFinalBlock(data, 0, data.Length);
+            }
+        }
+        byte[] mac;
+        using (var h = new HMACSHA256(DeriveKey(key, "muse-helper-mac")))
+        {
+            byte[] buf = new byte[iv.Length + cipher.Length];
+            Buffer.BlockCopy(iv, 0, buf, 0, iv.Length);
+            Buffer.BlockCopy(cipher, 0, buf, iv.Length, cipher.Length);
+            mac = h.ComputeHash(buf);
+        }
+        return "v1." + Convert.ToBase64String(iv) + "." +
+               Convert.ToBase64String(cipher) + "." + Convert.ToBase64String(mac);
+    }
+
+    static string MqttDecrypt(string wire, byte[] key)
+    {
+        string[] parts = (wire ?? "").Trim().Split('.');
+        if (parts.Length != 4 || parts[0] != "v1") throw new Exception("bad wire format");
+        byte[] iv = Convert.FromBase64String(parts[1]);
+        byte[] cipher = Convert.FromBase64String(parts[2]);
+        byte[] mac = Convert.FromBase64String(parts[3]);
+        byte[] expect;
+        using (var h = new HMACSHA256(DeriveKey(key, "muse-helper-mac")))
+        {
+            byte[] buf = new byte[iv.Length + cipher.Length];
+            Buffer.BlockCopy(iv, 0, buf, 0, iv.Length);
+            Buffer.BlockCopy(cipher, 0, buf, iv.Length, cipher.Length);
+            expect = h.ComputeHash(buf);
+        }
+        if (mac.Length != expect.Length) throw new Exception("bad mac");
+        int diff = 0;
+        for (int i = 0; i < mac.Length; i++) diff |= mac[i] ^ expect[i];
+        if (diff != 0) throw new Exception("bad mac");
+        using (var aes = Aes.Create())
+        {
+            aes.Key = DeriveKey(key, "muse-helper-enc");
+            aes.IV = iv;
+            aes.Mode = CipherMode.CBC;
+            aes.Padding = PaddingMode.PKCS7;
+            using (var dec = aes.CreateDecryptor())
+            {
+                byte[] data = dec.TransformFinalBlock(cipher, 0, cipher.Length);
+                return Encoding.UTF8.GetString(data);
+            }
+        }
+    }
+
+    // 最小 MQTT 3.1.1 客户端：只做 CONNECT/SUBSCRIBE/PUBLISH/PING，不引入第三方库。
+    class MqttClient
+    {
+        TcpClient tcp;
+        Stream stream;
+        int nextPacketId = 1;
+        readonly object writeLock = new object();
+        public string LastError = "";
+
+        static byte[] EncLen(int n)
+        {
+            var bytes = new List<byte>();
+            do
+            {
+                byte b = (byte)(n % 128);
+                n /= 128;
+                if (n > 0) b |= 0x80;
+                bytes.Add(b);
+            } while (n > 0);
+            return bytes.ToArray();
+        }
+
+        static byte[] Utf(string s)
+        {
+            byte[] data = Encoding.UTF8.GetBytes(s ?? "");
+            byte[] outBytes = new byte[data.Length + 2];
+            outBytes[0] = (byte)(data.Length >> 8);
+            outBytes[1] = (byte)(data.Length & 0xff);
+            Buffer.BlockCopy(data, 0, outBytes, 2, data.Length);
+            return outBytes;
+        }
+
+        void SendPacket(byte type, byte[] payload)
+        {
+            lock (writeLock)
+            {
+                stream.WriteByte(type);
+                byte[] len = EncLen(payload.Length);
+                stream.Write(len, 0, len.Length);
+                stream.Write(payload, 0, payload.Length);
+                stream.Flush();
+            }
+        }
+
+        int ReadByte()
+        {
+            int b = stream.ReadByte();
+            if (b < 0) throw new Exception("connection closed");
+            return b;
+        }
+
+        // 返回包类型，payload 通过 out 给出；读超时抛异常由调用方处理。
+        int ReadPacket(out byte[] payload)
+        {
+            int type = ReadByte();
+            int multiplier = 1;
+            int length = 0;
+            while (true)
+            {
+                int b = ReadByte();
+                length += (b & 0x7f) * multiplier;
+                if ((b & 0x80) == 0) break;
+                multiplier *= 128;
+                if (multiplier > 128 * 128 * 128) throw new Exception("bad packet length");
+            }
+            if (length > 4 * 1024 * 1024) throw new Exception("packet too large");
+            payload = new byte[length];
+            int read = 0;
+            while (read < length)
+            {
+                int n = stream.Read(payload, read, length - read);
+                if (n <= 0) throw new Exception("connection closed");
+                read += n;
+            }
+            return type;
+        }
+
+        public bool Connect(MqttConfig cfg, string clientId, string willTopic)
+        {
+            try
+            {
+                tcp = new TcpClient();
+                tcp.ReceiveTimeout = 15000;
+                tcp.SendTimeout = 15000;
+                var ar = tcp.BeginConnect(cfg.Broker, cfg.Port, null, null);
+                if (!ar.AsyncWaitHandle.WaitOne(10000)) throw new Exception("connect timeout");
+                tcp.EndConnect(ar);
+                stream = tcp.GetStream();
+                if (cfg.Tls)
+                {
+                    var ssl = new SslStream(stream, false);
+                    ssl.AuthenticateAsClient(cfg.Broker);
+                    stream = ssl;
+                }
+                var body = new List<byte>();
+                body.AddRange(Utf("MQTT"));
+                byte flags = 0x02; // clean session
+                if (willTopic != null) flags |= 0x04 | 0x20; // will + will retain, qos0
+                if (!string.IsNullOrEmpty(cfg.Username)) flags |= 0x80;
+                if (!string.IsNullOrEmpty(cfg.Password)) flags |= 0x40;
+                body.Add(4);
+                body.Add(flags);
+                body.Add(0); body.Add(60); // keepalive 60s
+                body.AddRange(Utf(clientId));
+                if (willTopic != null)
+                {
+                    body.AddRange(Utf(willTopic));
+                    body.AddRange(Utf("0"));
+                }
+                if (!string.IsNullOrEmpty(cfg.Username)) body.AddRange(Utf(cfg.Username));
+                if (!string.IsNullOrEmpty(cfg.Password)) body.AddRange(Utf(cfg.Password));
+                SendPacket(0x10, body.ToArray());
+                byte[] payload;
+                int type = ReadPacket(out payload);
+                if ((type & 0xf0) != 0x20 || payload.Length < 2 || payload[1] != 0)
+                    throw new Exception("connack rc=" + (payload.Length >= 2 ? payload[1].ToString() : "?"));
+                tcp.ReceiveTimeout = 45000;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.Message;
+                Close();
+                return false;
+            }
+        }
+
+        public void Subscribe(string topic)
+        {
+            int id = nextPacketId++;
+            var body = new List<byte>();
+            body.Add((byte)(id >> 8)); body.Add((byte)(id & 0xff));
+            body.AddRange(Utf(topic));
+            body.Add(1); // qos1
+            SendPacket(0x82, body.ToArray());
+        }
+
+        public void Publish(string topic, string text, bool retain)
+        {
+            int id = nextPacketId++;
+            var body = new List<byte>();
+            body.AddRange(Utf(topic));
+            body.Add((byte)(id >> 8)); body.Add((byte)(id & 0xff));
+            body.AddRange(Encoding.UTF8.GetBytes(text));
+            SendPacket((byte)(0x32 | (retain ? 0x01 : 0x00)), body.ToArray());
+        }
+
+        public void Ping() { SendPacket(0xc0, new byte[0]); }
+
+        void PubAck(int packetId)
+        {
+            SendPacket(0x40, new byte[] { (byte)(packetId >> 8), (byte)(packetId & 0xff) });
+        }
+
+        // 阻塞读一个包；是指令发布时返回主题和文本，其他包内部消化后返回 null。
+        public bool ReadMessage(out string topic, out string text)
+        {
+            topic = null; text = null;
+            byte[] payload;
+            int type = ReadPacket(out payload);
+            if ((type & 0xf0) != 0x30) return false;
+            int qos = (type >> 1) & 0x03;
+            int pos = 0;
+            int topicLen = (payload[pos] << 8) | payload[pos + 1];
+            pos += 2;
+            topic = Encoding.UTF8.GetString(payload, pos, topicLen);
+            pos += topicLen;
+            if (qos > 0)
+            {
+                int packetId = (payload[pos] << 8) | payload[pos + 1];
+                pos += 2;
+                if (qos == 1) PubAck(packetId);
+            }
+            text = Encoding.UTF8.GetString(payload, pos, payload.Length - pos);
+            return true;
+        }
+
+        public void Close()
+        {
+            try { if (stream != null) stream.Close(); } catch { }
+            try { if (tcp != null) tcp.Close(); } catch { }
+            stream = null; tcp = null;
+        }
+    }
+
+    static volatile string MqttState = "disabled";
+    static volatile bool MqttRestartRequested = false;
+    static MqttClient MqttConn = null;
+
+    static void RequestMqttRestart()
+    {
+        MqttRestartRequested = true;
+        try { if (MqttConn != null) MqttConn.Close(); } catch { }
+    }
+
+    // 处理一条 MQTT 指令：验签解密、防重放、执行、加密回执。
+    // 暂停中返回 false 表示还没执行，调用方稍后重试同一条（时间戳只在首次验）。
+    static bool HandleMqttCommand(string wire, MqttConfig cfg, byte[] key, MqttClient client, bool tsAlreadyChecked)
+    {
+        string plain;
+        try { plain = MqttDecrypt(wire, key); }
+        catch { Log("MQTT drop: bad signature/format"); return true; }
+        string id = null;
+        long ts = 0;
+        foreach (string line in plain.Split(new char[] { '\r', '\n' }))
+        {
+            string t = line.Trim();
+            if (t.StartsWith("#id ")) id = t.Substring(4).Trim();
+            if (t.StartsWith("#ts ")) long.TryParse(t.Substring(4).Trim(), out ts);
+        }
+        if (!tsAlreadyChecked)
+        {
+            long now = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
+            if (ts == 0 || Math.Abs(now - ts) > 300)
+            {
+                Log("MQTT drop: stale timestamp id=" + (id ?? "-"));
+                return true;
+            }
+        }
+        if (ProcessedIds == null) ProcessedIds = LoadProcessedIds();
+        string receipt = ExecuteBatch(plain, "mqtt", ProcessedIds);
+        if (receipt == null) return false; // 暂停中，等恢复
+        var result = new System.Text.StringBuilder(receipt);
+        try
+        {
+            string outPath = Path.Combine(Docs, "muse-helper-out.txt");
+            if (File.Exists(outPath))
+                result.Append("\r\n---OUT---\r\n").Append(File.ReadAllText(outPath));
+        }
+        catch { }
+        try
+        {
+            if (plain.IndexOf("capture") >= 0 && File.Exists(ShotFile) &&
+                new FileInfo(ShotFile).Length < 800 * 1024)
+                result.Append("\r\n---SHOT-BASE64---\r\n")
+                      .Append(Convert.ToBase64String(File.ReadAllBytes(ShotFile)));
+        }
+        catch { }
+        try { File.WriteAllText(DoneFile, receipt); } catch { }
+        client.Publish(cfg.Topic + "/result", MqttEncrypt(result.ToString(), key), false);
+        return true;
+    }
+
+    static void MqttLoop()
+    {
+        int backoffSec = 2;
+        while (true)
+        {
+            MqttConfig cfg = null;
+            try { cfg = LoadOrCreateMqttConfig(); } catch { }
+            if (cfg == null || !cfg.Enabled)
+            {
+                MqttState = "disabled";
+                Thread.Sleep(5000);
+                continue;
+            }
+            byte[] key;
+            try { key = Convert.FromBase64String(cfg.Key); }
+            catch { MqttState = "bad-key"; Thread.Sleep(5000); continue; }
+            var client = new MqttClient();
+            MqttConn = client;
+            MqttRestartRequested = false;
+            string clientId = "muse-helper-" + RandomToken(6);
+            if (!client.Connect(cfg, clientId, cfg.Topic + "/online"))
+            {
+                MqttState = "disconnected";
+                Log("MQTT connect failed " + cfg.Broker + ":" + cfg.Port + " " + client.LastError);
+                Thread.Sleep(backoffSec * 1000);
+                backoffSec = Math.Min(30, backoffSec * 2);
+                continue;
+            }
+            backoffSec = 2;
+            MqttState = "connected";
+            Log("MQTT connected " + cfg.Broker + ":" + cfg.Port + " topic=" + cfg.Topic);
+            try
+            {
+                client.Subscribe(cfg.Topic + "/cmd");
+                client.Publish(cfg.Topic + "/online", "1", true);
+                var lastPing = DateTime.UtcNow;
+                string pendingWire = null;
+                bool pendingTsChecked = false;
+                while (!MqttRestartRequested)
+                {
+                    if (pendingWire != null)
+                    {
+                        if (HandleMqttCommand(pendingWire, cfg, key, client, pendingTsChecked))
+                        {
+                            pendingWire = null;
+                            pendingTsChecked = false;
+                        }
+                        else
+                        {
+                            pendingTsChecked = true;
+                            Thread.Sleep(500);
+                        }
+                        continue;
+                    }
+                    string topic, text;
+                    bool isMsg;
+                    try { isMsg = client.ReadMessage(out topic, out text); }
+                    catch (Exception ex)
+                    {
+                        // 读超时就发 ping 探活，其他异常断开重连
+                        if (ex.Message.IndexOf("timed out") >= 0 || ex is IOException && DateTime.UtcNow - lastPing > TimeSpan.FromSeconds(40))
+                        {
+                            client.Ping();
+                            lastPing = DateTime.UtcNow;
+                            continue;
+                        }
+                        throw;
+                    }
+                    if (DateTime.UtcNow - lastPing > TimeSpan.FromSeconds(30))
+                    {
+                        client.Ping();
+                        lastPing = DateTime.UtcNow;
+                    }
+                    if (isMsg && topic == cfg.Topic + "/cmd")
+                        pendingWire = text;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("MQTT disconnected: " + ex.Message);
+            }
+            MqttState = MqttRestartRequested ? "restarting" : "disconnected";
+            client.Close();
+            if (!MqttRestartRequested) Thread.Sleep(backoffSec * 1000);
+        }
+    }
+
+    static void ShowMqttSettings()
+    {
+        var cfg = LoadOrCreateMqttConfig();
+        using (var form = new Form())
+        {
+            form.Text = "Muse小助手 MQTT 设置";
+            form.Width = 460; form.Height = 430;
+            form.StartPosition = FormStartPosition.CenterScreen;
+            form.FormBorderStyle = FormBorderStyle.FixedDialog;
+            form.MaximizeBox = false; form.MinimizeBox = false;
+            int y = 16;
+            Func<string, string, TextBox> addField = delegate(string label, string value)
+            {
+                var l = new Label(); l.Text = label; l.Left = 20; l.Top = y + 3; l.Width = 90;
+                form.Controls.Add(l);
+                var box = new TextBox(); box.Text = value; box.Left = 115; box.Top = y; box.Width = 310;
+                form.Controls.Add(box);
+                y += 34;
+                return box;
+            };
+            var enabledBox = new CheckBox();
+            enabledBox.Text = "启用 MQTT 通道（文件通道始终保留作兜底）";
+            enabledBox.Left = 20; enabledBox.Top = y; enabledBox.Width = 400;
+            enabledBox.Checked = cfg.Enabled;
+            form.Controls.Add(enabledBox);
+            y += 34;
+            var brokerBox = addField("Broker", cfg.Broker);
+            var portBox = addField("端口", cfg.Port.ToString());
+            var tlsBox = new CheckBox();
+            tlsBox.Text = "TLS 加密连接（私有 broker 用 8883 时勾选）";
+            tlsBox.Left = 115; tlsBox.Top = y; tlsBox.Width = 310;
+            tlsBox.Checked = cfg.Tls;
+            form.Controls.Add(tlsBox);
+            y += 34;
+            var userBox = addField("用户名", cfg.Username);
+            var passBox = addField("密码", cfg.Password);
+            passBox.UseSystemPasswordChar = true;
+            var topicBox = addField("主题前缀", cfg.Topic);
+            var keyBox = addField("密钥", cfg.Key);
+            var hint = new Label();
+            hint.Text = "智能体读 Documents\\muse-helper-mqtt.json 自动接入。\r\n换主题或密钥后，旧配置立刻失效。当前状态：" + MqttState;
+            hint.Left = 20; hint.Top = y + 2; hint.Width = 420; hint.Height = 40;
+            form.Controls.Add(hint);
+            y += 48;
+            var regen = new Button(); regen.Text = "随机生成主题和密钥";
+            regen.Left = 20; regen.Top = y; regen.Width = 170;
+            regen.Click += delegate
+            {
+                var fresh = NewMqttConfig();
+                topicBox.Text = fresh.Topic;
+                keyBox.Text = fresh.Key;
+            };
+            form.Controls.Add(regen);
+            var save = new Button(); save.Text = "保存并重连";
+            save.Left = 250; save.Top = y; save.Width = 110;
+            save.Click += delegate
+            {
+                var next = new MqttConfig();
+                next.Enabled = enabledBox.Checked;
+                next.Broker = brokerBox.Text.Trim();
+                int port;
+                next.Port = int.TryParse(portBox.Text.Trim(), out port) ? port : 1883;
+                next.Tls = tlsBox.Checked;
+                next.Username = userBox.Text.Trim();
+                next.Password = passBox.Text;
+                next.Topic = topicBox.Text.Trim().Trim('/');
+                next.Key = keyBox.Text.Trim();
+                try { File.WriteAllText(MqttConfigFile, MqttConfigToJson(next)); } catch { }
+                RequestMqttRestart();
+                form.Close();
+                if (TrayRef != null)
+                    TrayRef.ShowBalloonTip(3000, "Muse小助手",
+                        next.Enabled ? "MQTT 配置已保存，正在重连" : "MQTT 已关闭，文件通道继续工作",
+                        ToolTipIcon.Info);
+            };
+            form.Controls.Add(save);
+            var cancel = new Button(); cancel.Text = "取消";
+            cancel.Left = 370; cancel.Top = y; cancel.Width = 60;
+            cancel.Click += delegate { form.Close(); };
+            form.Controls.Add(cancel);
+            form.ShowDialog();
+        }
+    }
+
 }

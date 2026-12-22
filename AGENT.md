@@ -1,8 +1,15 @@
 # 给智能体的接入说明
 
-你正在通过 Muse小助手操作一台 Windows 电脑。它以管理员权限常驻，你通过文件给它下指令。
+你正在通过 Muse小助手操作一台 Windows 电脑。它以管理员权限常驻，你通过文件或 MQTT 给它下指令。
 
 ## 通道
+
+优先用 MQTT 快通道（如果配置存在且启用），文件通道是兜底，MQTT 连不上时用文件：
+
+- 文档目录的 `muse-helper-mqtt.json` 是小助手首次启动自动生成的配置（broker、端口、主题、密钥）。读它拿到配置，用仓库里的 `tools/muse_mqtt.py --config <配置路径> <指令...>` 发一批指令，脚本会加密签名、等回执并打印；`capture` 的截图会存成本地 jpg。加 `--online` 只查小助手在不在线。MQTT 批次自动带 `#id` 和 `#ts`，重复 id 回 duplicate，时间戳超过 5 分钟会被丢弃。
+- MQTT 配置里 `enabled` 为 false、脚本连不上或超时，就改走下面的文件通道，不要反复重试 MQTT。
+
+文件通道：
 
 都在当前用户的文档目录（`%USERPROFILE%\Documents`）：
 
