@@ -15,8 +15,8 @@ using System.Text.RegularExpressions;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
 
 class MuseHelper
 {
@@ -99,7 +99,7 @@ class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(Docs, "MuseHelper.exe"); } }
-    const string Version = "1.0.2";
+    const string Version = "1.0.3";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(Docs, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -259,23 +259,45 @@ class MuseHelper
             try
             {
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
-                string json;
-                using (var wc = new WebClient())
-                {
-                    wc.Headers.Add("User-Agent", "MuseHelper/" + Version);
-                    wc.Headers.Add("Accept", "application/vnd.github+json");
-                    json = wc.DownloadString(UpdateApi);
-                }
-                var tagMatch = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"");
-                if (!tagMatch.Success) { if (manual) ShowUpdateMessage("检查更新失败，没拿到版本信息。"); return; }
-                string latest = tagMatch.Groups[1].Value;
+                string latest = null;
                 string downloadUrl = null;
                 string digest = null;
-                foreach (Match m in Regex.Matches(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]*MuseHelper\\.exe)\""))
-                    downloadUrl = m.Groups[1].Value;
-                var digestMatch = Regex.Match(json, "\"digest\"\\s*:\\s*\"sha256:([0-9a-fA-F]+)\"");
-                if (digestMatch.Success) digest = digestMatch.Groups[1].Value.ToLowerInvariant();
-                if (downloadUrl == null) { if (manual) ShowUpdateMessage("检查更新失败，最新版没有 MuseHelper.exe 附件。"); return; }
+                try
+                {
+                    string json;
+                    using (var wc = new WebClient())
+                    {
+                        wc.Headers.Add("User-Agent", "MuseHelper/" + Version);
+                        wc.Headers.Add("Accept", "application/vnd.github+json");
+                        json = wc.DownloadString(UpdateApi);
+                    }
+                    var tagMatch = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"");
+                    if (tagMatch.Success) latest = tagMatch.Groups[1].Value;
+                    foreach (Match m in Regex.Matches(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]*MuseHelper\\.exe)\""))
+                        downloadUrl = m.Groups[1].Value;
+                    var digestMatch = Regex.Match(json, "\"digest\"\\s*:\\s*\"sha256:([0-9a-fA-F]+)\"");
+                    if (digestMatch.Success) digest = digestMatch.Groups[1].Value.ToLowerInvariant();
+                }
+                catch { latest = null; downloadUrl = null; digest = null; }
+                if (latest == null || downloadUrl == null)
+                {
+                    // api.github.com 未登录限流 60 次/小时/IP，走代理共享出口很容易 403。
+                    // 兜底：github.com 的 releases/latest 会重定向到最新 tag，不走 API 不限流。
+                    // 这条路拿不到附件 sha256，只做大小校验。
+                    var req = (HttpWebRequest)WebRequest.Create("https://github.com/mobaiit/muse-helper/releases/latest");
+                    req.UserAgent = "MuseHelper/" + Version;
+                    req.AllowAutoRedirect = false;
+                    req.Timeout = 15000;
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        string loc = resp.Headers["Location"];
+                        var m = loc == null ? null : Regex.Match(loc, "/releases/tag/v?([^/?#]+)");
+                        if (m == null || !m.Success) { if (manual) ShowUpdateMessage("检查更新失败，没拿到版本信息。"); return; }
+                        latest = m.Groups[1].Value;
+                    }
+                    downloadUrl = "https://github.com/mobaiit/muse-helper/releases/download/v" + latest + "/MuseHelper.exe";
+                    digest = null;
+                }
 
                 // 和最新版不一致就切换（版本号重置也能切过去）；同版本号比 sha
                 bool versionDiffers = latest != Version;
