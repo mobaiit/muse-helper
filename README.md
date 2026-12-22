@@ -87,6 +87,7 @@ mcs -target:winexe -win32icon:MuseHelper.ico -r:System.Windows.Forms.dll -r:Syst
 
 ## 版本
 
+- v1.0.4：结构化指令队列（`muse-helper-queue` 目录，一批一个文件、按文件名顺序执行、同名 `.done` 回执，批次头支持 `#id` 防重复执行、`#timeout` 给 ps 设超时，旧指令文件照常兼容）；不打扰——输入类指令等用户停手再执行，执行完恢复原来的焦点和鼠标位置，托盘显示当前状态和上条指令，右键或双击托盘可暂停/恢复；单实例锁，常驻模式只跑一个
 - v1.0.3：检查更新兜底——api.github.com 限流 403 时改走 github.com 的 releases/latest 重定向拿版本号，不再报检查更新失败
 - v1.0.2：执行不再是盲的——每条指令的成败、耗时和失败原因写进 `muse-helper-done.txt` 和操作日志 `muse-helper-log.txt`，一条失败不拖垮整批；`key` 键名先校验，`{BACKSPACE}`/`BACKSPACE` 都认，错键名直接报错
 - v1.0.1：指令文件改事件监听，不再每 200 毫秒轮询；同一条指令连发两次不再被吞
