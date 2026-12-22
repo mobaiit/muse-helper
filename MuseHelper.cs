@@ -1713,7 +1713,7 @@ class MuseHelper
 
     static Form MainFormRef = null;
 
-    // 主窗口：状态、开关、MQTT 设置、日志一页看全；关窗缩回托盘不退出。
+    // 主窗口：照 DeepSeek 启动器的样子——左侧导航 + 右侧页面，关窗缩回托盘不退出。
     static void ShowMainWindow()
     {
         if (MainFormRef != null && !MainFormRef.IsDisposed)
@@ -1725,9 +1725,12 @@ class MuseHelper
         }
         var form = new Form();
         MainFormRef = form;
-        form.Text = "Muse小助手 v" + Version;
-        form.Width = 640; form.Height = 720;
+        form.Text = "Muse小助手";
+        form.Size = new Size(660, 520);
         form.StartPosition = FormStartPosition.CenterScreen;
+        form.FormBorderStyle = FormBorderStyle.FixedSingle;
+        form.MaximizeBox = false;
+        form.Font = new Font("Microsoft YaHei UI", 10f);
         try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         form.FormClosing += delegate(object sender, FormClosingEventArgs e)
         {
@@ -1735,29 +1738,103 @@ class MuseHelper
             form.Hide();
         };
 
-        var title = new Label();
-        title.Text = "Muse小助手  v" + Version;
-        title.Font = new Font("Microsoft YaHei UI", 16, FontStyle.Bold);
-        title.Left = 20; title.Top = 14; title.Width = 400; title.Height = 32;
-        form.Controls.Add(title);
+        var content = new Panel();
+        content.Dock = DockStyle.Fill;
+        content.BackColor = Color.FromArgb(250, 251, 252);
+        form.Controls.Add(content);
+        var side = new Panel();
+        side.Dock = DockStyle.Left;
+        side.Width = 150;
+        side.BackColor = Color.FromArgb(240, 241, 244);
+        form.Controls.Add(side);
 
-        var stateLabel = new Label();
-        stateLabel.Left = 20; stateLabel.Top = 52; stateLabel.Width = 590; stateLabel.Height = 44;
-        form.Controls.Add(stateLabel);
+        var pageStatus = new Panel(); pageStatus.Dock = DockStyle.Fill;
+        pageStatus.BackColor = Color.FromArgb(250, 251, 252);
+        content.Controls.Add(pageStatus);
+        var pageMqtt = new Panel(); pageMqtt.Dock = DockStyle.Fill;
+        pageMqtt.BackColor = Color.FromArgb(250, 251, 252); pageMqtt.Visible = false;
+        content.Controls.Add(pageMqtt);
+        var pageAbout = new Panel(); pageAbout.Dock = DockStyle.Fill;
+        pageAbout.BackColor = Color.FromArgb(250, 251, 252); pageAbout.Visible = false;
+        content.Controls.Add(pageAbout);
 
-        int y = 104;
-        var pauseBtn = new Button();
-        pauseBtn.Left = 20; pauseBtn.Top = y; pauseBtn.Width = 170; pauseBtn.Height = 36;
-        pauseBtn.Click += delegate
+        Button navStatus = null, navMqtt = null, navAbout = null;
+        Action<int> showPage = delegate(int index)
         {
-            Paused = !Paused;
-            SetState(Paused ? "已暂停" : "空闲");
+            pageStatus.Visible = index == 0;
+            pageMqtt.Visible = index == 1;
+            pageAbout.Visible = index == 2;
+            navStatus.BackColor = index == 0 ? Color.White : Color.FromArgb(240, 241, 244);
+            navMqtt.BackColor = index == 1 ? Color.White : Color.FromArgb(240, 241, 244);
+            navAbout.BackColor = index == 2 ? Color.White : Color.FromArgb(240, 241, 244);
         };
-        form.Controls.Add(pauseBtn);
+        Func<string, int, int, Button> makeNav = delegate(string text, int y, int index)
+        {
+            var b = new Button();
+            b.Text = text;
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = 0;
+            b.TextAlign = ContentAlignment.MiddleLeft;
+            b.Padding = new Padding(10, 0, 0, 0);
+            b.Location = new Point(8, y);
+            b.Size = new Size(134, 36);
+            b.BackColor = Color.FromArgb(240, 241, 244);
+            b.Cursor = Cursors.Hand;
+            b.Click += delegate { showPage(index); };
+            side.Controls.Add(b);
+            return b;
+        };
+        navStatus = makeNav("小助手状态", 20, 0);
+        navMqtt = makeNav("MQTT 设置", 64, 1);
+        navAbout = makeNav("关于", 108, 2);
 
+        Func<Panel, string, int, int, Button> makeBtn = delegate(Panel page, string text, int x, int y)
+        {
+            var b = new Button();
+            b.Text = text;
+            b.Size = new Size(124, 32);
+            b.Location = new Point(x, y);
+            page.Controls.Add(b);
+            return b;
+        };
+        Func<Panel, string, Label> makeTitle = delegate(Panel page, string text)
+        {
+            var t = new Label();
+            t.Text = text;
+            t.Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
+            t.AutoSize = true;
+            t.Location = new Point(16, 14);
+            page.Controls.Add(t);
+            return t;
+        };
+
+        // 状态页
+        makeTitle(pageStatus, "小助手状态");
+        var pic = new PictureBox();
+        pic.Location = new Point(16, 52);
+        pic.Size = new Size(44, 44);
+        pic.SizeMode = PictureBoxSizeMode.Zoom;
+        try { pic.Image = Icon.ExtractAssociatedIcon(Application.ExecutablePath).ToBitmap(); } catch { }
+        pageStatus.Controls.Add(pic);
+        var lblState = new Label();
+        lblState.AutoSize = true;
+        lblState.Location = new Point(70, 52);
+        lblState.Font = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
+        pageStatus.Controls.Add(lblState);
+        var lblDetail = new Label();
+        lblDetail.AutoSize = true;
+        lblDetail.Location = new Point(70, 80);
+        lblDetail.ForeColor = Color.DimGray;
+        pageStatus.Controls.Add(lblDetail);
+        var pauseBtn = makeBtn(pageStatus, "暂停执行", 16, 112);
+        pauseBtn.Click += delegate { Paused = !Paused; SetState(Paused ? "已暂停" : "空闲"); };
+        var checkBtn = makeBtn(pageStatus, "检查更新", 150, 112);
+        checkBtn.Click += delegate { CheckForUpdate(true); };
+        var dirBtn = makeBtn(pageStatus, "打开目录", 284, 112);
+        dirBtn.Click += delegate { try { Process.Start("explorer.exe", AppDir); } catch { } };
         var autostartBox = new CheckBox();
         autostartBox.Text = "开机自启";
-        autostartBox.Left = 210; autostartBox.Top = y + 8; autostartBox.Width = 100;
+        autostartBox.Location = new Point(16, 156); autostartBox.Width = 110;
         autostartBox.Checked = AutostartCache;
         autostartBox.Click += delegate
         {
@@ -1767,75 +1844,74 @@ class MuseHelper
             var th = new Thread(new ThreadStart(delegate { SetAutostart(turnOn); RefreshAutostartCache(); }));
             th.IsBackground = true; th.Start();
         };
-        form.Controls.Add(autostartBox);
-
+        pageStatus.Controls.Add(autostartBox);
         var autoUpdateBox = new CheckBox();
         autoUpdateBox.Text = "自动更新";
-        autoUpdateBox.Left = 320; autoUpdateBox.Top = y + 8; autoUpdateBox.Width = 100;
+        autoUpdateBox.Location = new Point(150, 156); autoUpdateBox.Width = 110;
         autoUpdateBox.Checked = AutoUpdateEnabled();
         autoUpdateBox.Click += delegate { SetAutoUpdate(autoUpdateBox.Checked); };
-        form.Controls.Add(autoUpdateBox);
+        pageStatus.Controls.Add(autoUpdateBox);
+        var lblVersion = new Label();
+        lblVersion.AutoSize = true;
+        lblVersion.Location = new Point(16, 190);
+        lblVersion.ForeColor = Color.DimGray;
+        pageStatus.Controls.Add(lblVersion);
+        var logBox = new TextBox();
+        logBox.Multiline = true; logBox.ReadOnly = true;
+        logBox.ScrollBars = ScrollBars.Vertical;
+        logBox.Location = new Point(16, 218);
+        logBox.Size = new Size(462, 222);
+        logBox.Font = new Font("Consolas", 9f);
+        pageStatus.Controls.Add(logBox);
 
-        var checkBtn = new Button();
-        checkBtn.Text = "检查更新";
-        checkBtn.Left = 440; checkBtn.Top = y; checkBtn.Width = 90; checkBtn.Height = 36;
-        checkBtn.Click += delegate { CheckForUpdate(true); };
-        form.Controls.Add(checkBtn);
-
-        var dirBtn = new Button();
-        dirBtn.Text = "打开目录";
-        dirBtn.Left = 540; dirBtn.Top = y; dirBtn.Width = 80; dirBtn.Height = 36;
-        dirBtn.Click += delegate { try { Process.Start("explorer.exe", AppDir); } catch { } };
-        form.Controls.Add(dirBtn);
-        y += 52;
-
-        var mqttTitle = new Label();
-        mqttTitle.Text = "MQTT 通道（文件通道始终保留作兜底）";
-        mqttTitle.Font = new Font("Microsoft YaHei UI", 11, FontStyle.Bold);
-        mqttTitle.Left = 20; mqttTitle.Top = y; mqttTitle.Width = 500;
-        form.Controls.Add(mqttTitle);
-        y += 30;
-
+        // MQTT 页
+        makeTitle(pageMqtt, "MQTT 设置");
         var cfg = LoadOrCreateMqttConfig();
+        int my = 56;
+        var enabledBox = new CheckBox();
+        enabledBox.Text = "启用 MQTT（文件通道始终保留作兜底）";
+        enabledBox.Location = new Point(16, my); enabledBox.Width = 380;
+        enabledBox.Checked = cfg.Enabled;
+        pageMqtt.Controls.Add(enabledBox);
+        my += 36;
         Func<string, string, TextBox> addField = delegate(string label, string value)
         {
-            var l = new Label(); l.Text = label; l.Left = 20; l.Top = y + 3; l.Width = 90;
-            form.Controls.Add(l);
-            var box = new TextBox(); box.Text = value; box.Left = 115; box.Top = y; box.Width = 500;
-            form.Controls.Add(box);
-            y += 34;
+            var l = new Label(); l.Text = label; l.Location = new Point(16, my + 3); l.Width = 80;
+            pageMqtt.Controls.Add(l);
+            var box = new TextBox(); box.Text = value;
+            box.Location = new Point(100, my); box.Width = 378;
+            pageMqtt.Controls.Add(box);
+            my += 36;
             return box;
         };
-        var enabledBox = new CheckBox();
-        enabledBox.Text = "启用 MQTT";
-        enabledBox.Left = 20; enabledBox.Top = y; enabledBox.Width = 200;
-        enabledBox.Checked = cfg.Enabled;
-        form.Controls.Add(enabledBox);
-        var tlsBox = new CheckBox();
-        tlsBox.Text = "TLS（私有 broker 8883）";
-        tlsBox.Left = 240; tlsBox.Top = y; tlsBox.Width = 260;
-        tlsBox.Checked = cfg.Tls;
-        form.Controls.Add(tlsBox);
-        y += 34;
         var brokerBox = addField("Broker", cfg.Broker);
         var portBox = addField("端口", cfg.Port.ToString());
+        var tlsBox = new CheckBox();
+        tlsBox.Text = "TLS 加密连接（私有 broker 用 8883 时勾选）";
+        tlsBox.Location = new Point(100, my); tlsBox.Width = 378;
+        tlsBox.Checked = cfg.Tls;
+        pageMqtt.Controls.Add(tlsBox);
+        my += 36;
         var userBox = addField("用户名", cfg.Username);
         var passBox = addField("密码", cfg.Password);
         passBox.UseSystemPasswordChar = true;
         var topicBox = addField("主题前缀", cfg.Topic);
         var keyBox = addField("密钥", cfg.Key);
-
-        var regen = new Button(); regen.Text = "随机生成主题和密钥";
-        regen.Left = 20; regen.Top = y; regen.Width = 180; regen.Height = 32;
+        var hint = new Label();
+        hint.Text = "智能体读安装目录下的 muse-helper-mqtt.json 自动接入，换主题或密钥后旧配置立刻失效。";
+        hint.ForeColor = Color.DimGray;
+        hint.Location = new Point(16, my + 2); hint.Width = 462; hint.Height = 36;
+        pageMqtt.Controls.Add(hint);
+        my += 44;
+        var regen = makeBtn(pageMqtt, "随机生成主题和密钥", 16, my);
+        regen.Width = 180;
         regen.Click += delegate
         {
             var fresh = NewMqttConfig();
             topicBox.Text = fresh.Topic;
             keyBox.Text = fresh.Key;
         };
-        form.Controls.Add(regen);
-        var save = new Button(); save.Text = "保存并重连";
-        save.Left = 215; save.Top = y; save.Width = 130; save.Height = 32;
+        var save = makeBtn(pageMqtt, "保存并重连", 210, my);
         save.Click += delegate
         {
             var next = new MqttConfig();
@@ -1855,37 +1931,50 @@ class MuseHelper
                     next.Enabled ? "MQTT 配置已保存，正在重连" : "MQTT 已关闭，文件通道继续工作",
                     ToolTipIcon.Info);
         };
-        form.Controls.Add(save);
-        var exitBtn = new Button(); exitBtn.Text = "退出小助手";
-        exitBtn.Left = 500; exitBtn.Top = y; exitBtn.Width = 115; exitBtn.Height = 32;
-        exitBtn.Click += delegate { if (TrayRef != null) TrayRef.Visible = false; Environment.Exit(0); };
-        form.Controls.Add(exitBtn);
-        y += 46;
 
-        var logTitle = new Label();
-        logTitle.Text = "最近日志";
-        logTitle.Font = new Font("Microsoft YaHei UI", 11, FontStyle.Bold);
-        logTitle.Left = 20; logTitle.Top = y; logTitle.Width = 200;
-        form.Controls.Add(logTitle);
-        y += 28;
-        var logBox = new TextBox();
-        logBox.Multiline = true; logBox.ReadOnly = true;
-        logBox.ScrollBars = ScrollBars.Vertical;
-        logBox.Left = 20; logBox.Top = y; logBox.Width = 595; logBox.Height = 150;
-        logBox.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top | AnchorStyles.Bottom;
-        form.Controls.Add(logBox);
+        // 关于页
+        makeTitle(pageAbout, "关于");
+        var card = new Panel();
+        card.BackColor = Color.White;
+        card.Location = new Point(16, 56);
+        card.Size = new Size(462, 150);
+        pageAbout.Controls.Add(card);
+        var name = new Label();
+        name.Text = "Muse小助手";
+        name.Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
+        name.AutoSize = true; name.Location = new Point(16, 14);
+        card.Controls.Add(name);
+        var ver = new Label();
+        ver.Text = "版本 v" + Version;
+        ver.ForeColor = Color.Gray;
+        ver.AutoSize = true; ver.Location = new Point(16, 46);
+        card.Controls.Add(ver);
+        var desc = new Label();
+        desc.Text = "帮 Muse 操作这台电脑的管理员常驻小助手：点击、打字、截图、执行命令。\r\n指令经 MQTT（加密签名）或文件通道到达，文件通道作兜底。";
+        desc.Location = new Point(16, 74); desc.Width = 430; desc.Height = 44;
+        card.Controls.Add(desc);
+        var dirLabel = new Label();
+        dirLabel.Text = "安装目录：" + AppDir;
+        dirLabel.ForeColor = Color.DimGray;
+        dirLabel.Location = new Point(16, 222); dirLabel.Width = 462;
+        pageAbout.Controls.Add(dirLabel);
+        var exitBtn = makeBtn(pageAbout, "退出小助手", 16, 256);
+        exitBtn.Click += delegate { if (TrayRef != null) TrayRef.Visible = false; Environment.Exit(0); };
 
         string lastLogTail = "";
         Action refresh = delegate
         {
             int queue = 0;
             try { queue = Directory.GetFiles(QueueDir, "*.cmd").Length; } catch { }
-            stateLabel.Text = "状态：" + CurrentState + "    MQTT：" + MqttState + "    队列：" + queue + " 条" +
-                (LatestVersion != null ? "    有新版 v" + LatestVersion : "") +
-                "\r\n上条：" + (LastCommandDesc.Length > 0 ? LastCommandTime + "  " + LastCommandDesc : "无") +
-                "\r\n目录：" + AppDir;
+            lblState.Text = "状态：" + CurrentState;
+            lblState.ForeColor = Paused ? Color.FromArgb(160, 0, 0)
+                : (CurrentState == "空闲" ? Color.FromArgb(0, 128, 0) : Color.FromArgb(0, 100, 200));
+            lblDetail.Text = "MQTT：" + MqttState + "    队列：" + queue + " 条";
             pauseBtn.Text = Paused ? "恢复执行" : "暂停执行";
             if (autostartBox.Checked != AutostartCache) autostartBox.Checked = AutostartCache;
+            lblVersion.Text = "版本 v" + Version +
+                (LatestVersion != null ? "    有新版 v" + LatestVersion : "") +
+                "    上条：" + (LastCommandDesc.Length > 0 ? LastCommandTime + " " + LastCommandDesc : "无");
             try
             {
                 if (File.Exists(LogFile))
@@ -1907,6 +1996,7 @@ class MuseHelper
         timer.Interval = 1000;
         timer.Tick += delegate { if (form.Visible) refresh(); };
         timer.Start();
+        showPage(0);
         refresh();
         form.Show();
         form.Activate();
