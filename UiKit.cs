@@ -5,6 +5,48 @@ using System.Drawing.Text;
 using System.Windows.Forms;
 
 // Muse小助手 · 界面基础件（纯 GDI+ 自绘，无第三方依赖，.NET Framework 4.x / C# 5）
+
+// 自绘单行文字标签：标准 Label 绘制时首字左轴承落在控件左边缘外被裁
+// （副标题「配」、状态「已」左端被切，右移坐标和 Padding 都治不好，
+// Padding 在兼容绘制下不生效）。这里文字从内缩 4px 处画起，首字完整。
+internal class UiTextLabel : Control
+{
+    public bool Ellipsis;
+    public UiTextLabel()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        TabStop = false;
+    }
+    protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
+    protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); Invalidate(); }
+    protected override void OnForeColorChanged(EventArgs e) { base.OnForeColorChanged(e); Invalidate(); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        TextFormatFlags mf = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
+        if (Ellipsis)
+        {
+            // 矩形从 0 起不裁左轴承，前导空格把字形推离左边缘
+            TextRenderer.DrawText(e.Graphics, " " + Text, Font,
+                new Rectangle(0, 0, Width, Height), ForeColor,
+                mf | TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+        }
+        else
+        {
+            // GDI TextRenderer 在此字号下首字左笔画缺失（实测矩形/按点都缺），
+            // 改 GDI+ DrawString + GenericTypographic，字形完整。
+            Graphics g = e.Graphics;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            SizeF gs = g.MeasureString(Text, Font, int.MaxValue, StringFormat.GenericTypographic);
+            using (SolidBrush b = new SolidBrush(ForeColor))
+                g.DrawString(Text, Font, b, 6f, Math.Max(0f, (Height - gs.Height) / 2f),
+                    StringFormat.GenericTypographic);
+        }
+    }
+}
+
 internal static class UiTheme
 {
     public static readonly Color Bg = Color.FromArgb(244, 246, 250);
@@ -269,7 +311,7 @@ internal class ModernButton : Control
         Size gs = string.IsNullOrEmpty(Glyph) ? Size.Empty : TextRenderer.MeasureText(Glyph, UiTheme.Icon, new Size(int.MaxValue, int.MaxValue), mf);
         int gap = (gs.Width > 0 && ts.Width > 0) ? 8 : 0;
         int total = gs.Width + gap + ts.Width;
-        int x = (Width - total) / 2;
+        int x = Math.Max(14, (Width - total) / 2); // 图标字形左轴承可能为负，留足左边距防裁切
         int cy = Height / 2;
         if (gs.Width > 0) TextRenderer.DrawText(g, Glyph, UiTheme.Icon, new Point(x, cy - gs.Height / 2), glyphColor, mf);
         if (ts.Width > 0) TextRenderer.DrawText(g, Text, UiTheme.BodyBold, new Point(x + gs.Width + gap, cy - ts.Height / 2), fore, mf);
@@ -326,6 +368,9 @@ internal class TagLabel : Control
 internal class InputBox : Control
 {
     private readonly TextBox box;
+    private bool passwordMode;
+    private bool revealed;
+    private bool eyeHover;
     public TextBox Inner { get { return box; } }
 
     public new string Text
@@ -334,10 +379,26 @@ internal class InputBox : Control
         set { box.Text = value ?? ""; }
     }
 
+    // 密码模式：默认掩码，框右端内侧带小眼睛，点击切换明文/掩码；
+    // 只切换显示，不改内容、不触发保存/重连。
     public bool UseSystemPasswordChar
     {
-        get { return box.UseSystemPasswordChar; }
-        set { box.UseSystemPasswordChar = value; }
+        get { return passwordMode; }
+        set
+        {
+            passwordMode = value;
+            revealed = false;
+            box.UseSystemPasswordChar = value;
+            LayoutBox();
+            Invalidate();
+        }
+    }
+
+    // 小眼睛点击区：输入框右端内侧，右留 5px 边距、垂直居中，
+    // 不伸出框外、不贴卡片边。字形在 OnPaint 里自绘放大。
+    private Rectangle EyeRect
+    {
+        get { return new Rectangle(Width - 43, (Height - 32) / 2, 38, 32); }
     }
 
     public InputBox()
@@ -364,13 +425,42 @@ internal class InputBox : Control
     private void LayoutBox()
     {
         if (box == null) return;
-        box.Width = Math.Max(10, Width - 24);
+        // 密码模式给小眼睛留 48px，框内文字不与眼睛重叠
+        box.Width = Math.Max(10, Width - 24 - (passwordMode ? 48 : 0));
         box.Left = 12;
         box.Top = Math.Max(0, (Height - box.PreferredHeight) / 2);
     }
 
     protected override void OnResize(EventArgs e) { base.OnResize(e); LayoutBox(); }
-    protected override void OnMouseDown(MouseEventArgs e) { box.Focus(); base.OnMouseDown(e); }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool over = passwordMode && EyeRect.Contains(e.Location);
+        if (over != eyeHover) { eyeHover = over; Invalidate(EyeRect); }
+        Cursor = over ? Cursors.Hand : Cursors.IBeam;
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        if (eyeHover) { eyeHover = false; Invalidate(EyeRect); }
+        Cursor = Cursors.IBeam;
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (passwordMode && EyeRect.Contains(e.Location))
+        {
+            revealed = !revealed;
+            box.UseSystemPasswordChar = !revealed;
+            Invalidate(EyeRect);
+            box.Focus();
+            box.SelectionStart = box.Text.Length;
+        }
+        else box.Focus();
+        base.OnMouseDown(e);
+    }
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); box.Focus(); }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -385,6 +475,21 @@ internal class InputBox : Control
             UiDraw.DrawRound(g, Color.FromArgb(60, 59, 183, 207), new RectangleF(2f, 2f, Width - 4f, Height - 4f), 7.5f, 1f);
         }
         else UiDraw.DrawRound(g, Color.FromArgb(214, 220, 231), r, 9f, 1f);
+
+        if (passwordMode)
+        {
+            Rectangle er = EyeRect;
+            // 悬停/明文状态：浅色圆底；明文字形带斜线（ED1A）且变强调色
+            if (eyeHover || revealed)
+                UiDraw.FillRound(g, revealed ? UiTheme.AccentSoft : Color.FromArgb(238, 241, 246),
+                    new RectangleF(er.X, er.Y, er.Width, er.Height), 8f);
+            string glyph = revealed ? "\uED1A" : "\uE7B3";
+            Color fore = revealed ? UiTheme.Accent : (eyeHover ? UiTheme.Text : UiTheme.SubText);
+            TextFormatFlags mf = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
+            Size gs = TextRenderer.MeasureText(glyph, UiTheme.IconLarge, new Size(int.MaxValue, int.MaxValue), mf);
+            TextRenderer.DrawText(g, glyph, UiTheme.IconLarge,
+                new Point(er.X + (er.Width - gs.Width) / 2, er.Y + (er.Height - gs.Height) / 2), fore, mf);
+        }
     }
 }
 
