@@ -81,13 +81,14 @@ Muse小助手的办法是自己以最高权限常驻。智能体不用直接碰�
 单文件 C#，.NET Framework WinForms。注意要用 .NET Framework 的参考程序集编译，不要用 Mono 的类库，否则单字符 `Split` 这类重载会绑到 .NET Core 才有的方法，在 Windows 上启动就崩。
 
 ```
-mcs -target:winexe -win32icon:MuseHelper.ico -r:System.Windows.Forms.dll -r:System.Drawing.dll -out:MuseHelper.exe MuseHelper.cs
+csc /target:winexe /codepage:65001 /win32icon:MuseHelper.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Web.Extensions.dll /r:System.Web.dll /out:MuseHelper.exe MuseHelper.cs MuseUi.cs UiKit.cs EmqxCloud.cs
 ```
 
 仓库里只放源码，exe 发在 Release 里，版本号和安装包一一对应。
 
 ## 版本
 
+- v1.2.1：界面重做与 EMQX Cloud 接入——深色侧栏、圆角卡片、自绘开关与按钮、彩色日志控制台；打开程序自动弹出主窗口，移除启动版本气泡与安装成功弹窗，登录自启仍静默驻留托盘；新增「设置」页，开机自启、自动更新、检查更新、安装目录统一收进设置页，托盘菜单归到「设置」子菜单；MQTT 设置页支持公共 broker / EMQX Cloud 通道切换、两套连接参数分开保存；EMQX 配置区支持 API 基础地址（默认国际站，末尾斜杠自动处理）、Platform API Key/Secret（只存本机配置，不写日志）、一键复用或创建 Serverless 部署并轮询到 running；保存并重连增加界面内反馈与失败原因显示；提示类文案统一收进「i」Tip；自动更新改为只升更高版本，避免被旧 Release 覆盖
 - v1.2.0：主窗口（双击托盘打开：状态/MQTT/队列/上条指令、暂停/开机自启/自动更新开关、MQTT 设置内嵌、日志区、检查更新/打开目录/退出；关窗缩回托盘）
 - v1.1.2：自动更新后常驻进程不在安装目录时自动搬家并改计划任务（修 v1.1.1 自动更新仍从 Documents 运行、旧文件清不掉的问题）；迁移改为启动最先执行，避免 MQTT 配置被抢先重建
 - v1.1.1：安装与数据目录从 Documents 迁到 `%LOCALAPPDATA%\MuseHelper`，升级自动迁移配置并清理 Documents 旧文件，`ps` 工作目录改为该目录，`status` 新增 `dir=`

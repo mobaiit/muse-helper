@@ -1,0 +1,527 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Windows.Forms;
+
+// Muse小助手 · 界面基础件（纯 GDI+ 自绘，无第三方依赖，.NET Framework 4.x / C# 5）
+internal static class UiTheme
+{
+    public static readonly Color Bg = Color.FromArgb(244, 246, 250);
+    public static readonly Color Sidebar = Color.FromArgb(27, 30, 38);
+    public static readonly Color SidebarTop = Color.FromArgb(28, 31, 40);
+    public static readonly Color SidebarBottom = Color.FromArgb(34, 39, 52);
+    public static readonly Color SidebarHi = Color.FromArgb(37, 42, 54);
+    public static readonly Color SidebarSel = Color.FromArgb(43, 51, 68);
+    public static readonly Color SidebarText = Color.FromArgb(154, 163, 180);
+    public static readonly Color SidebarMuted = Color.FromArgb(110, 119, 139);
+    public static readonly Color Accent = Color.FromArgb(59, 183, 207);
+    public static readonly Color AccentHi = Color.FromArgb(88, 204, 224);
+    public static readonly Color AccentLo = Color.FromArgb(44, 154, 176);
+    public static readonly Color AccentSoft = Color.FromArgb(232, 247, 251);
+    public static readonly Color Card = Color.White;
+    public static readonly Color Border = Color.FromArgb(228, 232, 240);
+    public static readonly Color BorderHi = Color.FromArgb(200, 210, 224);
+    public static readonly Color Text = Color.FromArgb(27, 31, 42);
+    public static readonly Color SubText = Color.FromArgb(98, 107, 125);
+    public static readonly Color Muted = Color.FromArgb(146, 154, 170);
+    public static readonly Color Success = Color.FromArgb(34, 180, 110);
+    public static readonly Color SuccessSoft = Color.FromArgb(232, 248, 239);
+    public static readonly Color Warning = Color.FromArgb(206, 132, 18);
+    public static readonly Color WarningSoft = Color.FromArgb(255, 245, 225);
+    public static readonly Color Danger = Color.FromArgb(225, 70, 70);
+    public static readonly Color DangerSoft = Color.FromArgb(253, 236, 236);
+    public static readonly Color Info = Color.FromArgb(56, 130, 220);
+    public static readonly Color InfoSoft = Color.FromArgb(232, 242, 253);
+    public static readonly Color LogBg = Color.FromArgb(20, 23, 31);
+    public static readonly Color LogText = Color.FromArgb(200, 208, 222);
+
+    public static readonly Font H1 = new Font("Microsoft YaHei UI", 19f, FontStyle.Bold);
+    public static readonly Font H2 = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
+    public static readonly Font H3 = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
+    public static readonly Font Body = new Font("Microsoft YaHei UI", 9.75f);
+    public static readonly Font BodyBold = new Font("Microsoft YaHei UI", 9.75f, FontStyle.Bold);
+    public static readonly Font Small = new Font("Microsoft YaHei UI", 8.75f);
+    public static readonly Font SmallBold = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
+    public static readonly Font Brand = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
+    public static readonly Font BrandSub = new Font("Microsoft YaHei UI", 8.25f);
+    public static readonly Font Nav = new Font("Microsoft YaHei UI", 9.75f);
+    public static readonly Font NavBold = new Font("Microsoft YaHei UI", 9.75f, FontStyle.Bold);
+    public static readonly Font Icon = new Font("Segoe MDL2 Assets", 11.5f);
+    public static readonly Font IconSmall = new Font("Segoe MDL2 Assets", 9f);
+    public static readonly Font IconLarge = new Font("Segoe MDL2 Assets", 15f);
+    public static readonly Font Mono = new Font("Consolas", 9.25f);
+}
+
+internal static class UiDraw
+{
+    public static GraphicsPath RoundRect(RectangleF r, float radius)
+    {
+        GraphicsPath p = new GraphicsPath();
+        if (radius <= 0.01f || r.Width <= 0 || r.Height <= 0)
+        {
+            p.AddRectangle(r);
+            return p;
+        }
+        float d = radius * 2f;
+        if (d > r.Width) d = r.Width;
+        if (d > r.Height) d = r.Height;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    public static void FillRound(Graphics g, Color c, RectangleF r, float radius)
+    {
+        using (GraphicsPath p = RoundRect(r, radius))
+        using (SolidBrush b = new SolidBrush(c))
+            g.FillPath(b, p);
+    }
+
+    public static void DrawRound(Graphics g, Color c, RectangleF r, float radius, float width)
+    {
+        using (GraphicsPath p = RoundRect(r, radius))
+        using (Pen pen = new Pen(c, width))
+            g.DrawPath(pen, p);
+    }
+}
+
+// 深色渐变侧栏底板
+internal class SidebarPanel : Panel
+{
+    public SidebarPanel()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        using (LinearGradientBrush b = new LinearGradientBrush(
+            new Rectangle(0, 0, Math.Max(1, Width), Math.Max(1, Height)),
+            UiTheme.SidebarTop, UiTheme.SidebarBottom, 90f))
+            e.Graphics.FillRectangle(b, ClientRectangle);
+    }
+}
+
+// 圆角白卡片
+internal class CardPanel : Panel
+{
+    public int Radius = 14;
+    public Color FillColor = Color.White;
+    public Color BorderColor = Color.FromArgb(228, 232, 240);
+
+    public CardPanel()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+        if (r.Width > 0 && r.Height > 0)
+        {
+            UiDraw.FillRound(e.Graphics, FillColor, r, Radius);
+            if (BorderColor != Color.Transparent)
+                UiDraw.DrawRound(e.Graphics, BorderColor, r, Radius, 1f);
+        }
+    }
+}
+
+// 侧栏导航项：圆角高亮 + 左侧强调条 + 图标
+internal class NavItem : Control
+{
+    private bool hover;
+    private bool selected;
+    public string Glyph = "";
+    public string Caption = "";
+
+    public bool Selected
+    {
+        get { return selected; }
+        set { if (selected != value) { selected = value; Invalidate(); } }
+    }
+
+    public NavItem()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
+        BackColor = Color.Transparent;
+        Cursor = Cursors.Hand;
+        TabStop = true;
+        Size = new Size(188, 46);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { Focus(); base.OnMouseDown(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (selected || hover)
+        {
+            UiDraw.FillRound(g, selected ? UiTheme.SidebarSel : UiTheme.SidebarHi,
+                new RectangleF(0, 0, Width, Height), 10f);
+        }
+        if (selected)
+        {
+            UiDraw.FillRound(g, UiTheme.Accent,
+                new RectangleF(0f, (Height - 18f) / 2f, 3.5f, 18f), 1.75f);
+        }
+        Color fg = selected ? Color.White : (hover ? Color.FromArgb(222, 228, 238) : UiTheme.SidebarText);
+        Color gg = selected ? UiTheme.Accent : fg;
+        TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                                TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis;
+        if (!string.IsNullOrEmpty(Glyph))
+            TextRenderer.DrawText(g, Glyph, UiTheme.Icon,
+                new Rectangle(16, 0, 28, Height), gg, flags);
+        TextRenderer.DrawText(g, Caption, selected ? UiTheme.NavBold : UiTheme.Nav,
+            new Rectangle(48, 0, Width - 58, Height), fg, flags);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) { OnClick(EventArgs.Empty); e.Handled = true; }
+        base.OnKeyDown(e);
+    }
+}
+
+internal enum ButtonKind { Primary, Secondary, Soft, Danger, Ghost }
+
+// 扁平圆角按钮：支持图标 + 悬停/按下/焦点状态
+internal class ModernButton : Control
+{
+    private bool hover;
+    private bool pressed;
+    public string Glyph = "";
+    public ButtonKind Kind = ButtonKind.Secondary;
+
+    public ModernButton()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
+        BackColor = Color.Transparent;
+        Cursor = Cursors.Hand;
+        TabStop = true;
+        Font = UiTheme.BodyBold;
+        Size = new Size(140, 42);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left) { pressed = true; Focus(); Invalidate(); }
+        base.OnMouseDown(e);
+    }
+    protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) { OnClick(EventArgs.Empty); e.Handled = true; }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Color back, border, fore, glyphColor;
+        switch (Kind)
+        {
+            case ButtonKind.Primary:
+                back = pressed ? UiTheme.AccentLo : (hover ? UiTheme.AccentHi : UiTheme.Accent);
+                border = Color.Transparent; fore = Color.White; glyphColor = Color.White; break;
+            case ButtonKind.Soft:
+                back = pressed ? Color.FromArgb(210, 240, 247) : (hover ? Color.FromArgb(220, 244, 249) : UiTheme.AccentSoft);
+                border = Color.Transparent; fore = Color.FromArgb(18, 118, 138); glyphColor = Color.FromArgb(18, 118, 138); break;
+            case ButtonKind.Danger:
+                back = pressed ? Color.FromArgb(250, 226, 226) : (hover ? Color.FromArgb(254, 242, 242) : Color.White);
+                border = Color.FromArgb(240, 196, 196); fore = UiTheme.Danger; glyphColor = UiTheme.Danger; break;
+            case ButtonKind.Ghost:
+                back = pressed ? Color.FromArgb(230, 235, 243) : (hover ? Color.FromArgb(238, 242, 248) : Color.Transparent);
+                border = Color.Transparent; fore = UiTheme.SubText; glyphColor = UiTheme.SubText; break;
+            default:
+                back = pressed ? Color.FromArgb(237, 243, 250) : (hover ? Color.FromArgb(247, 250, 253) : Color.White);
+                border = hover ? UiTheme.BorderHi : UiTheme.Border; fore = Color.FromArgb(40, 48, 64); glyphColor = UiTheme.SubText; break;
+        }
+        RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+        if (back != Color.Transparent) UiDraw.FillRound(g, back, r, 10f);
+        if (border != Color.Transparent) UiDraw.DrawRound(g, border, r, 10f, 1f);
+        if (Focused && ShowFocusCues)
+            UiDraw.DrawRound(g, Color.FromArgb(120, 100, 116, 140), new RectangleF(2.5f, 2.5f, Width - 5f, Height - 5f), 8f, 1f);
+
+        TextFormatFlags mf = TextFormatFlags.NoPadding;
+        Size ts = string.IsNullOrEmpty(Text) ? Size.Empty : TextRenderer.MeasureText(Text, UiTheme.BodyBold, new Size(int.MaxValue, int.MaxValue), mf);
+        Size gs = string.IsNullOrEmpty(Glyph) ? Size.Empty : TextRenderer.MeasureText(Glyph, UiTheme.Icon, new Size(int.MaxValue, int.MaxValue), mf);
+        int gap = (gs.Width > 0 && ts.Width > 0) ? 8 : 0;
+        int total = gs.Width + gap + ts.Width;
+        int x = (Width - total) / 2;
+        int cy = Height / 2;
+        if (gs.Width > 0) TextRenderer.DrawText(g, Glyph, UiTheme.Icon, new Point(x, cy - gs.Height / 2), glyphColor, mf);
+        if (ts.Width > 0) TextRenderer.DrawText(g, Text, UiTheme.BodyBold, new Point(x + gs.Width + gap, cy - ts.Height / 2), fore, mf);
+    }
+}
+
+// 胶囊标签：状态 / 版本 / 特性
+internal class TagLabel : Control
+{
+    public bool ShowDot = true;
+    public Color DotColor = Color.Empty;
+    private Color backColor = UiTheme.SuccessSoft;
+    private Color foreColor = Color.FromArgb(22, 130, 84);
+    public string Caption = "";
+    private const TextFormatFlags MF = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
+
+    public TagLabel()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        Font = UiTheme.SmallBold;
+        Height = 26;
+        TabStop = false;
+    }
+
+    public void Set(string text, Color back, Color fore)
+    {
+        Caption = text ?? "";
+        backColor = back; foreColor = fore;
+        Size sz = TextRenderer.MeasureText(Caption, UiTheme.SmallBold, new Size(int.MaxValue, int.MaxValue), MF);
+        Width = 14 + (ShowDot ? 12 : 0) + sz.Width + 14;
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        UiDraw.FillRound(g, backColor, new RectangleF(0, 0, Width, Height), Height / 2f);
+        int x = 12;
+        if (ShowDot)
+        {
+            using (SolidBrush b = new SolidBrush(DotColor.IsEmpty ? foreColor : DotColor))
+                g.FillEllipse(b, 12f, Height / 2f - 3f, 6f, 6f);
+            x = 24;
+        }
+        TextRenderer.DrawText(g, Caption, UiTheme.SmallBold, new Point(x, (Height - TextRenderer.MeasureText(Caption, UiTheme.SmallBold, new Size(int.MaxValue, int.MaxValue), MF).Height) / 2), foreColor, MF);
+    }
+}
+
+// 圆角输入框：外层负责边框与聚焦高亮，内部是原生 TextBox
+internal class InputBox : Control
+{
+    private readonly TextBox box;
+    public TextBox Inner { get { return box; } }
+
+    public new string Text
+    {
+        get { return box.Text; }
+        set { box.Text = value ?? ""; }
+    }
+
+    public bool UseSystemPasswordChar
+    {
+        get { return box.UseSystemPasswordChar; }
+        set { box.UseSystemPasswordChar = value; }
+    }
+
+    public InputBox()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.White;
+        Height = 40;
+        TabStop = false;
+        Cursor = Cursors.IBeam;
+        box = new TextBox();
+        box.BorderStyle = BorderStyle.None;
+        box.BackColor = Color.White;
+        box.ForeColor = UiTheme.Text;
+        box.Font = UiTheme.Body;
+        box.TabStop = true;
+        box.Enter += delegate { Invalidate(); };
+        box.Leave += delegate { Invalidate(); };
+        Controls.Add(box);
+        LayoutBox();
+    }
+
+    private void LayoutBox()
+    {
+        if (box == null) return;
+        box.Width = Math.Max(10, Width - 24);
+        box.Left = 12;
+        box.Top = Math.Max(0, (Height - box.PreferredHeight) / 2);
+    }
+
+    protected override void OnResize(EventArgs e) { base.OnResize(e); LayoutBox(); }
+    protected override void OnMouseDown(MouseEventArgs e) { box.Focus(); base.OnMouseDown(e); }
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); box.Focus(); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+        UiDraw.FillRound(g, Color.White, r, 9f);
+        if (box.Focused)
+        {
+            UiDraw.DrawRound(g, UiTheme.Accent, r, 9f, 1.6f);
+            UiDraw.DrawRound(g, Color.FromArgb(60, 59, 183, 207), new RectangleF(2f, 2f, Width - 4f, Height - 4f), 7.5f, 1f);
+        }
+        else UiDraw.DrawRound(g, Color.FromArgb(214, 220, 231), r, 9f, 1f);
+    }
+}
+
+// 开关（替代系统 CheckBox）
+internal class ToggleSwitch : Control
+{
+    private bool isChecked;
+    private bool hover;
+    public event EventHandler CheckedChanged;
+
+    public bool Checked
+    {
+        get { return isChecked; }
+        set { if (isChecked != value) { isChecked = value; Invalidate(); } }
+    }
+
+    public ToggleSwitch()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
+        BackColor = Color.Transparent;
+        Cursor = Cursors.Hand;
+        TabStop = true;
+        Size = new Size(46, 26);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+    protected override void OnClick(EventArgs e)
+    {
+        isChecked = !isChecked;
+        Invalidate();
+        base.OnClick(e);
+        EventHandler h = CheckedChanged;
+        if (h != null) h(this, EventArgs.Empty);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { OnClick(EventArgs.Empty); e.Handled = true; }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Color track = isChecked ? (hover ? UiTheme.AccentHi : UiTheme.Accent) : (hover ? Color.FromArgb(188, 197, 212) : Color.FromArgb(201, 209, 222));
+        UiDraw.FillRound(g, track, new RectangleF(0, 0, Width, Height), Height / 2f);
+        float d = Height - 6f;
+        float x = isChecked ? Width - d - 3f : 3f;
+        using (SolidBrush sh = new SolidBrush(Color.FromArgb(36, 0, 0, 0)))
+            g.FillEllipse(sh, x, 4f, d, d);
+        using (SolidBrush b = new SolidBrush(Color.White))
+            g.FillEllipse(b, x, 3f, d, d);
+        if (Focused && ShowFocusCues)
+            UiDraw.DrawRound(g, Color.FromArgb(140, 100, 116, 140), new RectangleF(-2f, -2f, Width + 4f, Height + 4f), Height / 2f + 2f, 1f);
+    }
+}
+
+// 深色日志控制台：按行着色，自动滚动到底部
+internal class LogConsole : Panel
+{
+    private readonly RichTextBox rtb;
+    private string last = null;
+
+    public LogConsole()
+    {
+        BackColor = UiTheme.LogBg;
+        Padding = new Padding(14, 12, 6, 12);
+        rtb = new RichTextBox();
+        rtb.Dock = DockStyle.Fill;
+        rtb.BorderStyle = BorderStyle.None;
+        rtb.ReadOnly = true;
+        rtb.BackColor = UiTheme.LogBg;
+        rtb.ForeColor = UiTheme.LogText;
+        rtb.Font = UiTheme.Mono;
+        rtb.DetectUrls = false;
+        rtb.WordWrap = true;
+        rtb.ScrollBars = RichTextBoxScrollBars.Vertical;
+        rtb.ShortcutsEnabled = true;
+        rtb.TabStop = false;
+        Controls.Add(rtb);
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (Width > 0 && Height > 0)
+        {
+            Region old = Region;
+            Region = new Region(UiDraw.RoundRect(new RectangleF(0, 0, Width, Height), 12f));
+            if (old != null) old.Dispose();
+        }
+    }
+
+    private static Color ColorForLine(string line)
+    {
+        if (line.IndexOf("FAIL", StringComparison.Ordinal) >= 0) return Color.FromArgb(255, 138, 138);
+        if (line.IndexOf("disconnected", StringComparison.OrdinalIgnoreCase) >= 0) return Color.FromArgb(245, 190, 120);
+        if (line.IndexOf("BATCH start", StringComparison.Ordinal) >= 0 || line.IndexOf("START v", StringComparison.Ordinal) >= 0)
+            return Color.FromArgb(125, 211, 252);
+        if (line.IndexOf("connected", StringComparison.OrdinalIgnoreCase) >= 0) return Color.FromArgb(125, 226, 168);
+        if (line.IndexOf(" OK", StringComparison.Ordinal) >= 0) return Color.FromArgb(125, 226, 168);
+        return UiTheme.LogText;
+    }
+
+    public void SetLog(string text)
+    {
+        if (text == last) return;
+        last = text;
+        rtb.SuspendLayout();
+        rtb.Clear();
+        if (string.IsNullOrEmpty(text))
+        {
+            rtb.SelectionColor = Color.FromArgb(120, 130, 150);
+            rtb.AppendText("暂无活动日志");
+        }
+        else
+        {
+            string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                if (line.Length == 0 && i == lines.Length - 1) continue;
+                rtb.SelectionColor = ColorForLine(line);
+                rtb.AppendText(line);
+                if (i < lines.Length - 1) rtb.AppendText("\n");
+            }
+        }
+        rtb.SelectionStart = rtb.TextLength;
+        rtb.SelectionLength = 0;
+        rtb.ScrollToCaret();
+        rtb.ResumeLayout();
+    }
+}
