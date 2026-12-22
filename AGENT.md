@@ -6,12 +6,12 @@
 
 优先用 MQTT 快通道（如果配置存在且启用），文件通道是兜底，MQTT 连不上时用文件：
 
-- 文档目录的 `muse-helper-mqtt.json` 是小助手首次启动自动生成的配置（broker、端口、主题、密钥）。读它拿到配置，用仓库里的 `tools/muse_mqtt.py --config <配置路径> <指令...>` 发一批指令，脚本会加密签名、等回执并打印；`capture` 的截图会存成本地 jpg。加 `--online` 只查小助手在不在线。MQTT 批次自动带 `#id` 和 `#ts`，重复 id 回 duplicate，时间戳超过 5 分钟会被丢弃。
+- `%LOCALAPPDATA%\MuseHelper` 目录的 `muse-helper-mqtt.json` 是小助手首次启动自动生成的配置（broker、端口、主题、密钥）。读它拿到配置，用仓库里的 `tools/muse_mqtt.py --config <配置路径> <指令...>` 发一批指令，脚本会加密签名、等回执并打印；`capture` 的截图会存成本地 jpg。加 `--online` 只查小助手在不在线。MQTT 批次自动带 `#id` 和 `#ts`，重复 id 回 duplicate，时间戳超过 5 分钟会被丢弃。
 - MQTT 配置里 `enabled` 为 false、脚本连不上或超时，就改走下面的文件通道，不要反复重试 MQTT。
 
 文件通道：
 
-都在当前用户的文档目录（`%USERPROFILE%\Documents`）：
+都在当前用户的`%LOCALAPPDATA%\MuseHelper` 目录（`%LOCALAPPDATA%\MuseHelper`）：
 
 - `muse-helper-cmd.txt`：你写指令的地方，一行一条，一批写完一起执行
 - `muse-helper-queue\`：结构化队列，一批指令一个 `.cmd` 文件，文件名即执行顺序（建议 `<时间戳>-<id>.cmd`）。先写临时名再改名成 `.cmd` 放进来，避免小助手读到写一半的文件；执行完同名 `.done` 是这一批的回执，队列里的批次不会互相覆盖

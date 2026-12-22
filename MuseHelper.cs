@@ -39,16 +39,25 @@ class MuseHelper
     [StructLayout(LayoutKind.Sequential)]
     struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
 
-    static string Docs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
-    static string CmdFile { get { return Path.Combine(Docs, "muse-helper-cmd.txt"); } }
-    static string DoneFile { get { return Path.Combine(Docs, "muse-helper-done.txt"); } }
-    static string ShotFile { get { return Path.Combine(Docs, "muse-helper-shot.jpg"); } }
-    static string LogFile { get { return Path.Combine(Docs, "muse-helper-log.txt"); } }
+    // 程序自己的地盘：%LOCALAPPDATA%\MuseHelper，不往 Documents 堆文件
+    static string AppDir = InitAppDir();
+    static string OldDocs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+    static string InitAppDir()
+    {
+        string dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MuseHelper");
+        try { Directory.CreateDirectory(dir); } catch { }
+        return dir;
+    }
+    static string CmdFile { get { return Path.Combine(AppDir, "muse-helper-cmd.txt"); } }
+    static string DoneFile { get { return Path.Combine(AppDir, "muse-helper-done.txt"); } }
+    static string ShotFile { get { return Path.Combine(AppDir, "muse-helper-shot.jpg"); } }
+    static string LogFile { get { return Path.Combine(AppDir, "muse-helper-log.txt"); } }
     // 结构化队列：一批指令一个文件放进这个目录，文件名即顺序（建议 <时间戳>-<id>.cmd），
     // 先写临时名再改名进来，避免读到写一半的文件。执行完同名 .done 是回执。
-    static string QueueDir { get { return Path.Combine(Docs, "muse-helper-queue"); } }
-    static string ProcessedFile { get { return Path.Combine(Docs, "muse-helper-processed.txt"); } }
-    static string MqttConfigFile { get { return Path.Combine(Docs, "muse-helper-mqtt.json"); } }
+    static string QueueDir { get { return Path.Combine(AppDir, "muse-helper-queue"); } }
+    static string ProcessedFile { get { return Path.Combine(AppDir, "muse-helper-processed.txt"); } }
+    static string MqttConfigFile { get { return Path.Combine(AppDir, "muse-helper-mqtt.json"); } }
     static readonly object BatchLock = new object();
     static HashSet<string> ProcessedIds = null;
     static readonly object LogLock = new object();
@@ -225,10 +234,10 @@ class MuseHelper
 
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
-    static string InstallPath { get { return Path.Combine(Docs, "MuseHelper.exe"); } }
+    static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
     const string Version = "1.1.0";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
-    static string ConfigFile { get { return Path.Combine(Docs, "muse-helper-config.txt"); } }
+    static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
     static string NotifiedVersion = null;
     static NotifyIcon TrayRef = null;
@@ -295,7 +304,7 @@ class MuseHelper
         catch { ok = false; }
         try
         {
-            File.WriteAllText(Path.Combine(Docs, "muse-helper-selftest.txt"),
+            File.WriteAllText(Path.Combine(AppDir, "muse-helper-selftest.txt"),
                 (ok ? "SELFTEST OK" : "SELFTEST FAIL") + " v" + Version + "\r\n");
         }
         catch { }
@@ -413,6 +422,49 @@ class MuseHelper
         Install();
     }
 
+
+    // 旧版把文件放在 Documents：迁到 AppDir（配置原样保留，主题/密钥不变），清掉旧文件
+    static void MigrateFromDocuments()
+    {
+        try
+        {
+            string[] keep = { "muse-helper-mqtt.json", "muse-helper-config.txt",
+                              "muse-helper-processed.txt", "muse-helper-log.txt" };
+            foreach (string name in keep)
+            {
+                string src = Path.Combine(OldDocs, name);
+                string dst = Path.Combine(AppDir, name);
+                try
+                {
+                    if (File.Exists(src) && !File.Exists(dst)) File.Move(src, dst);
+                    else if (File.Exists(src)) File.Delete(src);
+                }
+                catch { }
+            }
+            string[] junk = { "muse-helper-cmd.txt", "muse-helper-done.txt", "muse-helper-out.txt",
+                              "muse-helper-shot.jpg", "muse-helper-selftest.txt", "muse-helper-new.exe" };
+            foreach (string name in junk)
+            {
+                try { string p = Path.Combine(OldDocs, name); if (File.Exists(p)) File.Delete(p); } catch { }
+            }
+            try
+            {
+                string q = Path.Combine(OldDocs, "muse-helper-queue");
+                if (Directory.Exists(q)) Directory.Delete(q, true);
+            }
+            catch { }
+            try
+            {
+                string oldExe = Path.Combine(OldDocs, "MuseHelper.exe");
+                if (File.Exists(oldExe) &&
+                    !string.Equals(oldExe, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase))
+                    File.Delete(oldExe);
+            }
+            catch { }
+        }
+        catch { }
+    }
+
     static void Install()
     {
         try
@@ -427,6 +479,7 @@ class MuseHelper
                     try { proc.Kill(); proc.WaitForExit(3000); } catch { }
                 }
             }
+            MigrateFromDocuments();
             try { File.WriteAllText(CmdFile, ""); } catch { }
             if (!string.Equals(self, InstallPath, StringComparison.OrdinalIgnoreCase))
                 File.Copy(self, InstallPath, true);
@@ -589,7 +642,7 @@ class MuseHelper
     // 下载到临时文件，校验大小和 sha，通过才替换；失败保留当前版本。
     static void ApplyUpdate(string latest, string downloadUrl, string digest)
     {
-        string tempFile = Path.Combine(Docs, "muse-helper-new.exe");
+        string tempFile = Path.Combine(AppDir, "muse-helper-new.exe");
         string current = Application.ExecutablePath;
         string backup = current + ".bak";
         try
@@ -804,6 +857,7 @@ class MuseHelper
     static string RunPs(string cmd, int timeoutMs)
     {
         var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command \"" + cmd.Replace("\"", "\\\"") + "\"");
+        psi.WorkingDirectory = AppDir;
         psi.CreateNoWindow = true;
         psi.UseShellExecute = false;
         psi.RedirectStandardOutput = true;
@@ -826,13 +880,13 @@ class MuseHelper
             try { proc.WaitForExit(3000); } catch { }
             string partial;
             lock (sb) partial = sb.ToString();
-            File.WriteAllText(Path.Combine(Docs, "muse-helper-out.txt"), partial);
+            File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"), partial);
             throw new Exception("ps 超时 " + timeoutMs + "ms，已终止");
         }
         proc.WaitForExit();
         string outText;
         lock (sb) outText = sb.ToString();
-        File.WriteAllText(Path.Combine(Docs, "muse-helper-out.txt"), outText);
+        File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"), outText);
         return outText;
     }
 
@@ -909,11 +963,11 @@ class MuseHelper
             else if (p[0] == "status")
             {
                 var b = Screen.PrimaryScreen.Bounds;
-                File.WriteAllText(Path.Combine(Docs, "muse-helper-out.txt"),
+                File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"),
                     "version=" + Version + "\r\nautostart=" + AutostartCache + "\r\nautoupdate=" + AutoUpdateEnabled() +
                     "\r\nscreen=" + b.Width + "x" + b.Height +
                     "\r\npaused=" + Paused + "\r\nstate=" + CurrentState + "\r\nmqtt=" + MqttState +
-                    "\r\nqueue=" + PendingQueueFiles().Length + "\r\n");
+                    "\r\nqueue=" + PendingQueueFiles().Length + "\r\ndir=" + AppDir + "\r\n");
             }
             else
             {
@@ -1057,6 +1111,7 @@ class MuseHelper
 
     static void Loop()
     {
+        MigrateFromDocuments();
         // Never replay a stale command left over from before a reboot/restart.
         try { File.WriteAllText(CmdFile, ""); } catch { }
         try { Directory.CreateDirectory(QueueDir); } catch { }
@@ -1071,7 +1126,7 @@ class MuseHelper
         FileSystemWatcher queueWatcher = null;
         try
         {
-            watcher = new FileSystemWatcher(Docs, Path.GetFileName(CmdFile));
+            watcher = new FileSystemWatcher(AppDir, Path.GetFileName(CmdFile));
             watcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName;
             watcher.Changed += delegate { wake.Set(); };
             watcher.Created += delegate { wake.Set(); };
@@ -1149,7 +1204,7 @@ class MuseHelper
     }
     // ---------- MQTT 可选通道 ----------
     // 文件通道是兜底，永远可用；MQTT 是可选的快通道：小助手主动外连 broker，
-    // 智能体读 Documents 里的 muse-helper-mqtt.json 拿到 broker/主题/密钥后发指令。
+    // 智能体读 %LOCALAPPDATA%\\MuseHelper 里的 muse-helper-mqtt.json 拿到 broker/主题/密钥后发指令。
     // 首次启动自动随机生成主题和密钥并写好配置文件，不用注册账号、不用手动配。
     // 指令和回执都用密钥 AES-CBC 加密 + HMAC-SHA256 签名，公共 broker 上也只是乱码；
     // 带 #id 去重和 #ts 时间戳防重放。配置可在托盘「MQTT 设置」里改，保存即重连。
@@ -1544,7 +1599,7 @@ class MuseHelper
         var result = new System.Text.StringBuilder(receipt);
         try
         {
-            string outPath = Path.Combine(Docs, "muse-helper-out.txt");
+            string outPath = Path.Combine(AppDir, "muse-helper-out.txt");
             if (File.Exists(outPath))
                 result.Append("\r\n---OUT---\r\n").Append(File.ReadAllText(outPath));
         }
@@ -1689,7 +1744,7 @@ class MuseHelper
             var topicBox = addField("主题前缀", cfg.Topic);
             var keyBox = addField("密钥", cfg.Key);
             var hint = new Label();
-            hint.Text = "智能体读 Documents\\muse-helper-mqtt.json 自动接入。\r\n换主题或密钥后，旧配置立刻失效。当前状态：" + MqttState;
+            hint.Text = "智能体读 %LOCALAPPDATA%\\MuseHelper\\muse-helper-mqtt.json 自动接入。\r\n换主题或密钥后，旧配置立刻失效。当前状态：" + MqttState;
             hint.Left = 20; hint.Top = y + 2; hint.Width = 420; hint.Height = 40;
             form.Controls.Add(hint);
             y += 48;
