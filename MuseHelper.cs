@@ -15,8 +15,8 @@ using System.Text.RegularExpressions;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
 
 class MuseHelper
 {
@@ -28,10 +28,78 @@ class MuseHelper
     static string CmdFile { get { return Path.Combine(Docs, "muse-helper-cmd.txt"); } }
     static string DoneFile { get { return Path.Combine(Docs, "muse-helper-done.txt"); } }
     static string ShotFile { get { return Path.Combine(Docs, "muse-helper-shot.jpg"); } }
+    static string LogFile { get { return Path.Combine(Docs, "muse-helper-log.txt"); } }
+    static readonly object LogLock = new object();
+
+    // 操作日志：每批指令、每条指令的成败和耗时都记下来，出了事能查到哪一步。
+    // type 的文本和 ps 的命令只记长度不记内容，避免把输入的敏感内容写进日志。
+    static string DescribeForLog(string t)
+    {
+        if (t.StartsWith("type ")) return "type <" + (t.Length - 5) + " chars>";
+        if (t.StartsWith("ps ")) return "ps <" + (t.Length - 3) + " chars>";
+        return t.Length > 200 ? t.Substring(0, 200) + "..." : t;
+    }
+
+    static void Log(string msg)
+    {
+        try
+        {
+            lock (LogLock)
+            {
+                // 日志超过 1MB 就只保留后半段，防止无限长大
+                try
+                {
+                    var fi = new FileInfo(LogFile);
+                    if (fi.Exists && fi.Length > 1024 * 1024)
+                    {
+                        string all = File.ReadAllText(LogFile);
+                        File.WriteAllText(LogFile, all.Substring(all.Length / 2));
+                    }
+                }
+                catch { }
+                File.AppendAllText(LogFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + msg + "\r\n");
+            }
+        }
+        catch { }
+    }
+
+    // key 指令校验：{BACKSPACE} 和 BACKSPACE 都认；不认识的键名直接报错，
+    // 不能再像以前那样悄悄不生效、还把整批指令卡住。
+    static string NormalizeKey(string raw)
+    {
+        string k = raw.Trim();
+        if (k.Length >= 2 && k[0] == '{' && k[k.Length - 1] == '}')
+            k = k.Substring(1, k.Length - 2);
+        if (k.IndexOfAny(new char[] { '^', '%', '~', '+' }) >= 0)
+        {
+            // 组合键如 ^v、%F4、+{TAB}：原样交给 SendKeys，但先粗验格式
+            string mods = "";
+            int i = 0;
+            while (i < k.Length && "^%~+".IndexOf(k[i]) >= 0) { mods += k[i]; i++; }
+            string rest = k.Substring(i);
+            if (rest.Length == 0) throw new Exception("key 组合键不完整: " + raw);
+            if (rest.Length == 1) return k;
+            // %F4 这类写法也认，自动补花括号变成 %{F4}
+            return mods + NormalizeKey(rest);
+        }
+        string up = k.ToUpperInvariant();
+        string[] known = new string[] {
+            "BACKSPACE","BS","BKSP","BREAK","CAPSLOCK","CLEAR","DEL","DELETE","DOWN","END",
+            "ENTER","ESC","HELP","HOME","INS","INSERT","LEFT","NUMLOCK","PGDN","PGUP",
+            "PRTSC","RIGHT","SCROLLLOCK","TAB","UP",
+            "F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12",
+            "F13","F14","F15","F16","ADD","SUBTRACT","MULTIPLY","DIVIDE"
+        };
+        foreach (string name in known)
+            if (up == name) return "{" + up + "}";
+        if (k.Length == 1) return k;
+        throw new Exception("不认识的键名: " + raw);
+    }
+
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(Docs, "MuseHelper.exe"); } }
-    const string Version = "1.0.1";
+    const string Version = "1.0.2";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(Docs, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -407,6 +475,7 @@ class MuseHelper
     {
         // Never replay a stale command left over from before a reboot/restart.
         try { File.WriteAllText(CmdFile, ""); } catch { }
+        Log("START v" + Version);
         string last = "";
         // Event-driven wakeup: the OS tells us when the command file changes,
         // so the thread sleeps instead of polling. A slow 5s fallback poll
@@ -441,10 +510,15 @@ class MuseHelper
                         // Clear before executing: if a command reboots the PC
                         // or the helper restarts mid-batch, it must not replay.
                         try { File.WriteAllText(CmdFile, ""); } catch { }
+                        var results = new System.Collections.Generic.List<string>();
+                        Log("BATCH start");
                         foreach (string line in raw.Split(new char[] { '\r', '\n' }))
                         {
                             string t = line.Trim();
                             if (t.Length == 0) continue;
+                            var sw = Stopwatch.StartNew();
+                            try
+                            {
                             string[] p = t.Split(new char[] { ' ' }, 3);
                             if (p[0] == "click" && p.Length >= 3)
                             {
@@ -531,7 +605,7 @@ class MuseHelper
                             }
                             else if (p[0] == "key" && p.Length >= 2)
                             {
-                                SendKeys.SendWait(p[1].IndexOfAny(new char[]{'^','%','~','+'})>=0 ? p[1] : "{" + p[1].ToUpper() + "}");
+                                SendKeys.SendWait(NormalizeKey(p[1]));
                             }
                             else if (p[0] == "sleep" && p.Length >= 2)
                             {
@@ -576,12 +650,31 @@ class MuseHelper
                                     }
                                 }
                             }
+                            else
+                            {
+                                throw new Exception("不认识或参数不全的指令: " + DescribeForLog(t));
+                            }
+                            sw.Stop();
+                            string okLine = "OK " + DescribeForLog(t) + " (" + sw.ElapsedMilliseconds + "ms)";
+                            results.Add(okLine);
+                            Log(okLine);
+                            }
+                            catch (Exception ex)
+                            {
+                                sw.Stop();
+                                string failLine = "FAIL " + DescribeForLog(t) + " (" + sw.ElapsedMilliseconds + "ms): " + ex.Message;
+                                results.Add(failLine);
+                                Log(failLine);
+                                // 一条失败不拖垮整批：记下来，继续执行后面的
+                            }
                         }
-                        File.WriteAllText(DoneFile, DateTime.Now.ToString("o"));
+                        Log("BATCH done");
+                        // done 文件第一行仍是时间戳（兼容旧读法），后面跟每条指令的结果
+                        File.WriteAllText(DoneFile, DateTime.Now.ToString("o") + "\r\n" + string.Join("\r\n", results.ToArray()) + "\r\n");
                     }
                 }
             }
-            catch { }
+            catch (Exception ex) { Log("LOOP error: " + ex.Message); }
         }
     }
 }
