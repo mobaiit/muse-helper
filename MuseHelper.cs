@@ -1247,6 +1247,9 @@ partial class MuseHelper
         public string EmqxApiSecret = "";
         public string EmqxDeploymentId = "";
         public string EmqxProjectId = "";
+        // 新建部署时用的云平台/区域（国际站默认 aws/us-east-1；国内站按控制台已有部署的值填）
+        public string EmqxPlatform = "aws";
+        public string EmqxRegion = "us-east-1";
     }
 
     static string RandomToken(int bytes)
@@ -1299,7 +1302,9 @@ partial class MuseHelper
             "  \"emqxApiKey\": \"" + JsonEscape(c.EmqxApiKey) + "\",\r\n" +
             "  \"emqxApiSecret\": \"" + JsonEscape(c.EmqxApiSecret) + "\",\r\n" +
             "  \"emqxDeploymentId\": \"" + JsonEscape(c.EmqxDeploymentId) + "\",\r\n" +
-            "  \"emqxProjectId\": \"" + JsonEscape(c.EmqxProjectId) + "\"\r\n" +
+            "  \"emqxProjectId\": \"" + JsonEscape(c.EmqxProjectId) + "\",\r\n" +
+            "  \"emqxPlatform\": \"" + JsonEscape(c.EmqxPlatform) + "\",\r\n" +
+            "  \"emqxRegion\": \"" + JsonEscape(c.EmqxRegion) + "\"\r\n" +
             "}\r\n";
     }
 
@@ -1364,6 +1369,10 @@ partial class MuseHelper
         if (edep != null) c.EmqxDeploymentId = edep;
         string eproj = JsonGetString(json, "emqxProjectId");
         if (eproj != null) c.EmqxProjectId = eproj;
+        string eplat = JsonGetString(json, "emqxPlatform");
+        if (!string.IsNullOrEmpty(eplat)) c.EmqxPlatform = eplat;
+        string ereg = JsonGetString(json, "emqxRegion");
+        if (!string.IsNullOrEmpty(ereg)) c.EmqxRegion = ereg;
         return c;
     }
 
@@ -1386,6 +1395,7 @@ partial class MuseHelper
                 fresh.EmqxUsername = cfg.EmqxUsername; fresh.EmqxPassword = cfg.EmqxPassword;
                 fresh.EmqxApiBase = cfg.EmqxApiBase; fresh.EmqxApiKey = cfg.EmqxApiKey; fresh.EmqxApiSecret = cfg.EmqxApiSecret;
                 fresh.EmqxDeploymentId = cfg.EmqxDeploymentId; fresh.EmqxProjectId = cfg.EmqxProjectId;
+                fresh.EmqxPlatform = cfg.EmqxPlatform; fresh.EmqxRegion = cfg.EmqxRegion;
                 File.WriteAllText(MqttConfigFile, MqttConfigToJson(fresh));
                 return fresh;
             }
@@ -1653,12 +1663,26 @@ partial class MuseHelper
     static volatile string MqttState = "disabled";
     static volatile string MqttLastError = "";
     static volatile bool MqttRestartRequested = false;
+    static readonly ManualResetEvent MqttRestartEvent = new ManualResetEvent(false);
     static MqttClient MqttConn = null;
 
     static void RequestMqttRestart()
     {
         MqttRestartRequested = true;
+        MqttRestartEvent.Set();
         try { if (MqttConn != null) MqttConn.Close(); } catch { }
+    }
+
+    // 可中断等待：睡满返回 false；期间收到重启请求立即返回 true 并消费掉标志。
+    static bool WaitMqttRestart(int ms)
+    {
+        if (MqttRestartEvent.WaitOne(ms))
+        {
+            MqttRestartEvent.Reset();
+            MqttRestartRequested = false;
+            return true;
+        }
+        return false;
     }
 
     // 处理一条 MQTT 指令：验签解密、防重放、执行、加密回执。
@@ -1714,29 +1738,31 @@ partial class MuseHelper
         int backoffSec = 2;
         while (true)
         {
+            // 消费掉已生效的重启请求（新配置已写入文件，本轮按新配置走）
+            MqttRestartEvent.Reset();
+            MqttRestartRequested = false;
             MqttConfig cfg = null;
             try { cfg = LoadOrCreateMqttConfig(); } catch { }
             if (cfg == null || !cfg.Enabled)
             {
                 MqttState = "disabled";
                 MqttLastError = "";
-                Thread.Sleep(5000);
+                WaitMqttRestart(5000);
                 continue;
             }
             byte[] key;
             try { key = Convert.FromBase64String(cfg.Key); }
-            catch { MqttState = "bad-key"; MqttLastError = "密钥不是有效的 Base64"; Thread.Sleep(5000); continue; }
+            catch { MqttState = "bad-key"; MqttLastError = "密钥不是有效的 Base64"; WaitMqttRestart(5000); continue; }
             var client = new MqttClient();
             MqttConn = client;
-            MqttRestartRequested = false;
             string clientId = "muse-helper-" + RandomToken(6);
             if (!client.Connect(cfg, clientId, cfg.Topic + "/online"))
             {
                 MqttState = "disconnected";
                 MqttLastError = string.IsNullOrEmpty(client.LastError) ? "无法连接 broker" : client.LastError;
                 Log("MQTT connect failed " + cfg.Broker + ":" + cfg.Port + " " + client.LastError);
-                Thread.Sleep(backoffSec * 1000);
-                backoffSec = Math.Min(30, backoffSec * 2);
+                if (WaitMqttRestart(backoffSec * 1000)) backoffSec = 2;
+                else backoffSec = Math.Min(30, backoffSec * 2);
                 continue;
             }
             backoffSec = 2;
@@ -1796,7 +1822,7 @@ partial class MuseHelper
             }
             MqttState = MqttRestartRequested ? "restarting" : "disconnected";
             client.Close();
-            if (!MqttRestartRequested) Thread.Sleep(backoffSec * 1000);
+            if (!MqttRestartRequested && WaitMqttRestart(backoffSec * 1000)) backoffSec = 2;
         }
     }
 

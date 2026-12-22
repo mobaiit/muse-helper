@@ -38,6 +38,7 @@ partial class MuseHelper
         n.EmqxUsername = c.EmqxUsername; n.EmqxPassword = c.EmqxPassword;
         n.EmqxApiBase = c.EmqxApiBase; n.EmqxApiKey = c.EmqxApiKey; n.EmqxApiSecret = c.EmqxApiSecret;
         n.EmqxDeploymentId = c.EmqxDeploymentId; n.EmqxProjectId = c.EmqxProjectId;
+        n.EmqxPlatform = c.EmqxPlatform; n.EmqxRegion = c.EmqxRegion;
         return n;
     }
 
@@ -144,16 +145,17 @@ partial class MuseHelper
 
     // 一键：验证 Key -> 查项目 -> 复用/创建 Serverless 部署 -> 轮询到 running -> 取连接地址。
     // 成功时返回新的配置对象（不直接改调用方的 cfg，避免后台线程与 UI 竞争）。
-    static bool EmqxProvision(string apiBase, string apiKey, string apiSecret, MqttConfig current,
-        Action<string, Color> progress, out MqttConfig result, out string message)
+    static bool EmqxProvision(string apiBase, string apiKey, string apiSecret, string platform, string region,
+        MqttConfig current, Action<string, Color> progress, Func<bool> confirmCreate,
+        out MqttConfig result, out string message)
     {
         result = current;
         message = "";
         string baseUrl = EmqxNormalizeBase(apiBase);
         Uri uri;
-        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out uri) || (uri.Scheme != "https" && uri.Scheme != "http"))
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out uri) || uri.Scheme != "https")
         {
-            message = "API 基础地址不合法，请填写 https:// 开头的完整地址。";
+            message = "API 基础地址不合法：只接受 https:// 开头的完整地址（http 会明文传 API 密钥）。";
             progress(message, UiTheme.Danger);
             return false;
         }
@@ -245,10 +247,16 @@ partial class MuseHelper
         }
         if (!found)
         {
-            progress("正在创建 Serverless 部署（免费额度）…", UiTheme.Info);
+            if (confirmCreate != null && !confirmCreate())
+            {
+                message = "已取消创建部署。";
+                progress(message, UiTheme.Warning);
+                return false;
+            }
+            progress("正在创建 Serverless 部署…", UiTheme.Info);
             var req = new Dictionary<string, object>();
-            req["platform"] = "aws";
-            req["region"] = "us-east-1";
+            req["platform"] = string.IsNullOrEmpty(platform) ? "aws" : platform.Trim();
+            req["region"] = string.IsNullOrEmpty(region) ? "us-east-1" : region.Trim();
             req["connections"] = 1000;
             req["tps"] = 1000;
             req["deploymentType"] = "serverless";
@@ -282,7 +290,8 @@ partial class MuseHelper
         int port = 8883;
         bool tls = true;
         bool ready = false;
-        int maxTries = created ? 36 : (depStatus == "running" ? 1 : 12);
+        // 列表/详情接口限流 60 次/小时，轮询间隔至少 60 秒；新建最多等约 10 分钟。
+        int maxTries = created ? 10 : (depStatus == "running" ? 1 : 5);
         for (int i = 0; i < maxTries; i++)
         {
             body = EmqxRequest("GET", EmqxUrl(baseUrl, "deployments/" + Uri.EscapeDataString(deploymentId)), apiKey, apiSecret, null, out status, out err);
@@ -341,8 +350,8 @@ partial class MuseHelper
                 progress(message, UiTheme.Danger);
                 return false;
             }
-            progress("部署 " + deploymentId + " 状态：" + (depStatus.Length > 0 ? depStatus : "pending") + "，等待就绪…（" + ((i + 1) * 5) + "s）", UiTheme.Info);
-            Thread.Sleep(5000);
+            progress("部署 " + deploymentId + " 状态：" + (depStatus.Length > 0 ? depStatus : "pending") + "，60 秒后再次查询…", UiTheme.Info);
+            if (i + 1 < maxTries) Thread.Sleep(60000);
         }
         if (!ready)
         {
@@ -356,6 +365,8 @@ partial class MuseHelper
         n.EmqxBroker = broker; n.EmqxPort = port; n.EmqxTls = tls;
         n.EmqxDeploymentId = deploymentId; n.EmqxProjectId = projectId;
         n.EmqxApiBase = baseUrl; n.EmqxApiKey = apiKey; n.EmqxApiSecret = apiSecret;
+        if (!string.IsNullOrEmpty(platform)) n.EmqxPlatform = platform.Trim();
+        if (!string.IsNullOrEmpty(region)) n.EmqxRegion = region.Trim();
         n.Enabled = true;
         n.Broker = broker; n.Port = port; n.Tls = tls;
         n.Username = n.EmqxUsername; n.Password = n.EmqxPassword;
