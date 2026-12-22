@@ -87,6 +87,7 @@ mcs -target:winexe -win32icon:MuseHelper.ico -r:System.Windows.Forms.dll -r:Syst
 
 ## 版本
 
+- v1.0.3：检查更新兜底——api.github.com 限流 403 时改走 github.com 的 releases/latest 重定向拿版本号，不再报检查更新失败
 - v1.0.2：执行不再是盲的——每条指令的成败、耗时和失败原因写进 `muse-helper-done.txt` 和操作日志 `muse-helper-log.txt`，一条失败不拖垮整批；`key` 键名先校验，`{BACKSPACE}`/`BACKSPACE` 都认，错键名直接报错
 - v1.0.1：指令文件改事件监听，不再每 200 毫秒轮询；同一条指令连发两次不再被吞
 - v1.0.0：首个正式版。点击、打字、按键、截图、管理员命令执行，托盘常驻，托盘菜单可开关开机自启和自动更新，带自动更新机制
