@@ -19,10 +19,10 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
-class MuseHelper
+partial class MuseHelper
 {
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e);
@@ -235,7 +235,7 @@ class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.2.0";
+    const string Version = "1.2.1";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -314,12 +314,26 @@ class MuseHelper
     static void Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "--selftest") { SelfTest(); return; }
+        if (args.Length != 0 && args[0] == "--ui-preview")
+        {
+            // 仅用于界面预览/截图，不启动后台监听，也不要求管理员权限。
+            UiContext = SynchronizationContext.Current;
+            ShowMainWindow();
+            Application.Run();
+            return;
+        }
         SetProcessDPIAware();
-        bool runMode = args.Length > 0 && args[0] == "--run";
+        bool runMode = false, silentMode = false;
+        foreach (string a in args)
+        {
+            if (a == "--run") runMode = true;
+            if (a == "--silent") silentMode = true;
+        }
         if (runMode && !AcquireSingleInstance()) return;
         if (!IsAdmin())
         {
-            var psi = new ProcessStartInfo(Application.ExecutablePath, runMode ? "--run" : "");
+            string relaunchArgs = runMode ? ("--run" + (silentMode ? " --silent" : "")) : "";
+            var psi = new ProcessStartInfo(Application.ExecutablePath, relaunchArgs);
             psi.Verb = "runas";
             psi.UseShellExecute = true;
             try { Process.Start(psi); } catch { }
@@ -336,9 +350,9 @@ class MuseHelper
                 {
                     File.Copy(Application.ExecutablePath, InstallPath, true);
                     bool autostartWasOff = TaskExists() && !AutostartEnabled();
-                    Run("schtasks", "/create /tn MuseHelper /tr \"\\\"" + InstallPath + "\\\" --run\" /sc onlogon /rl highest /f");
+                    Run("schtasks", "/create /tn MuseHelper /tr \"\\\"" + InstallPath + "\\\" --run --silent\" /sc onlogon /rl highest /f");
                     if (autostartWasOff) Run("schtasks", "/change /tn MuseHelper /disable");
-                    Process.Start(InstallPath, "--run");
+                    Process.Start(InstallPath, silentMode ? "--run --silent" : "--run");
                     return;
                 }
                 catch { }
@@ -365,6 +379,7 @@ class MuseHelper
             };
             menu.Items.Add(pauseItem);
             tray.DoubleClick += delegate { ShowMainWindow(); };
+            var settingsMenu = new ToolStripMenuItem("设置");
             var autostartItem = new ToolStripMenuItem("开机自启");
             AutostartItemRef = autostartItem;
             autostartItem.Checked = AutostartCache;
@@ -384,7 +399,7 @@ class MuseHelper
                 toggleThread.Start();
                 tray.ShowBalloonTip(3000, "Muse小助手", turnOn ? "开机自启已开启" : "开机自启已关闭，下次登录不会自动运行", ToolTipIcon.Info);
             };
-            menu.Items.Add(autostartItem);
+            settingsMenu.DropDownItems.Add(autostartItem);
             var autoUpdateItem = new ToolStripMenuItem("自动更新");
             autoUpdateItem.Checked = AutoUpdateEnabled();
             autoUpdateItem.Click += delegate
@@ -394,7 +409,7 @@ class MuseHelper
                 autoUpdateItem.Checked = turnOn;
                 tray.ShowBalloonTip(3000, "Muse小助手", turnOn ? "自动更新已开启，有新版会静默切换" : "自动更新已关闭，只提示不自动装", ToolTipIcon.Info);
             };
-            menu.Items.Add(autoUpdateItem);
+            settingsMenu.DropDownItems.Add(autoUpdateItem);
             var openItem = new ToolStripMenuItem("打开主窗口");
             openItem.Click += delegate { ShowMainWindow(); };
             menu.Items.Add(openItem);
@@ -403,7 +418,8 @@ class MuseHelper
             menu.Items.Add(mqttItem);
             var checkItem = new ToolStripMenuItem("检查更新");
             checkItem.Click += delegate { CheckForUpdate(true); };
-            menu.Items.Add(checkItem);
+            settingsMenu.DropDownItems.Add(checkItem);
+            menu.Items.Add(settingsMenu);
             menu.Opening += delegate
             {
                 autostartItem.Checked = AutostartCache;
@@ -415,7 +431,6 @@ class MuseHelper
             };
             menu.Items.Add("退出小助手", null, delegate { tray.Visible = false; Environment.Exit(0); });
             tray.ContextMenuStrip = menu;
-            tray.ShowBalloonTip(4000, "Muse小助手", "v" + Version + " 已启动，帮 Muse 更好地操作这台电脑。双击托盘图标打开主窗口。", ToolTipIcon.Info);
             try { string bak = Application.ExecutablePath + ".bak"; if (File.Exists(bak)) File.Delete(bak); } catch { }
             var updateTimer = new System.Windows.Forms.Timer();
             updateTimer.Interval = 6 * 60 * 60 * 1000;
@@ -428,6 +443,7 @@ class MuseHelper
             var mqttThread = new Thread(MqttLoop);
             mqttThread.IsBackground = true;
             mqttThread.Start();
+            if (!silentMode) ShowMainWindow();
             Application.Run();
             return;
         }
@@ -496,10 +512,9 @@ class MuseHelper
             if (!string.Equals(self, InstallPath, StringComparison.OrdinalIgnoreCase))
                 File.Copy(self, InstallPath, true);
             bool autostartWasOff = TaskExists() && !AutostartEnabled();
-            Run("schtasks", "/create /tn MuseHelper /tr \"\\\"" + InstallPath + "\\\" --run\" /sc onlogon /rl highest /f");
-            Run("schtasks", "/run /tn MuseHelper");
+            Run("schtasks", "/create /tn MuseHelper /tr \"\\\"" + InstallPath + "\\\" --run --silent\" /sc onlogon /rl highest /f");
+            Process.Start(InstallPath, "--run");
             if (autostartWasOff) Run("schtasks", "/change /tn MuseHelper /disable");
-            MessageBox.Show("Muse小助手已安装并启动（v" + Version + "）。\n它是给 Muse 当手的：帮 Muse 更好地操作这台电脑，包括管理员权限的应用。\n开机登录会自动运行，双击托盘图标打开主窗口。", "Muse小助手");
         }
         catch (Exception ex)
         {
@@ -534,6 +549,21 @@ class MuseHelper
         }
     }
 
+    // 比较版本号：返回 >0 表示 a 比 b 新
+    static int CompareVersions(string a, string b)
+    {
+        string[] pa = (a ?? "").Trim().TrimStart('v', 'V').Split('.');
+        string[] pb = (b ?? "").Trim().TrimStart('v', 'V').Split('.');
+        int n = Math.Max(pa.Length, pb.Length);
+        for (int i = 0; i < n; i++)
+        {
+            int x = 0, y = 0;
+            if (i < pa.Length) int.TryParse(pa[i], out x);
+            if (i < pb.Length) int.TryParse(pb[i], out y);
+            if (x != y) return x > y ? 1 : -1;
+        }
+        return 0;
+    }
     // 检查永远做（启动时 + 每 6 小时）；开关只决定查到新版后自动装还是只提示。手动检查弹窗确认。
     static void CheckForUpdate(bool manual)
     {
@@ -582,14 +612,8 @@ class MuseHelper
                     digest = null;
                 }
 
-                // 和最新版不一致就切换（版本号重置也能切过去）；同版本号比 sha
-                bool versionDiffers = latest != Version;
-                bool shaDiffers = false;
-                if (!versionDiffers && digest != null)
-                {
-                    try { shaDiffers = Sha256Of(Application.ExecutablePath) != digest; } catch { }
-                }
-                if (!versionDiffers && !shaDiffers)
+                // v1.3.0 起改为只升级到更高的版本号：自定义界面版不会被旧 Release 反向覆盖。
+                if (CompareVersions(latest, Version) <= 0)
                 {
                     LatestVersion = null;
                     if (manual) ShowUpdateMessage("已经是最新版 v" + Version + "。");
@@ -626,31 +650,6 @@ class MuseHelper
         try { MessageBox.Show(text, "Muse小助手 v" + Version, MessageBoxButtons.OK, MessageBoxIcon.Information); } catch { }
     }
 
-    static bool ConfirmUpdate(string latest)
-    {
-        bool yes = false;
-        using (var form = new Form())
-        {
-            form.Text = "Muse小助手更新";
-            form.Width = 380; form.Height = 170;
-            form.StartPosition = FormStartPosition.CenterScreen;
-            form.FormBorderStyle = FormBorderStyle.FixedDialog;
-            form.MaximizeBox = false; form.MinimizeBox = false;
-            var label = new Label();
-            label.Text = "有新版 v" + latest + "（当前 v" + Version + "），现在更新吗？\r\n更新后小助手会自动重启。";
-            label.Left = 20; label.Top = 20; label.Width = 330; label.Height = 50;
-            form.Controls.Add(label);
-            var ok = new Button(); ok.Text = "立即更新"; ok.Left = 150; ok.Top = 90; ok.Width = 100;
-            ok.Click += delegate { yes = true; form.Close(); };
-            form.Controls.Add(ok);
-            var cancel = new Button(); cancel.Text = "取消"; cancel.Left = 260; cancel.Top = 90; cancel.Width = 80;
-            cancel.Click += delegate { form.Close(); };
-            form.Controls.Add(cancel);
-            form.ShowDialog();
-        }
-        return yes;
-    }
-
     // 下载到临时文件，校验大小和 sha，通过才替换；失败保留当前版本。
     static void ApplyUpdate(string latest, string downloadUrl, string digest)
     {
@@ -681,7 +680,7 @@ class MuseHelper
                 File.Move(backup, current);
                 throw;
             }
-            Process.Start(current, "--run");
+            Process.Start(current, "--run --silent");
             Environment.Exit(0);
         }
         catch (Exception ex)
@@ -752,7 +751,7 @@ class MuseHelper
         if (on)
         {
             if (!TaskExists())
-                Run("schtasks", "/create /tn MuseHelper /tr \"\\\"" + InstallPath + "\\\" --run\" /sc onlogon /rl highest /f");
+                Run("schtasks", "/create /tn MuseHelper /tr \"\\\"" + InstallPath + "\\\" --run --silent\" /sc onlogon /rl highest /f");
             Run("schtasks", "/change /tn MuseHelper /enable");
         }
         else
@@ -1217,14 +1216,37 @@ class MuseHelper
 
     class MqttConfig
     {
+        // 当前生效的连接参数（MqttLoop 直接使用这一组）
         public bool Enabled = true;
         public string Broker = "broker.emqx.io";
         public int Port = 1883;
         public bool Tls = false;
         public string Username = "";
         public string Password = "";
+        // 公共主题与加密密钥，两个通道共用
         public string Topic = "";
         public string Key = "";
+
+        // 通道选择：public = 公共 broker；emqx = EMQX Cloud Serverless
+        public string Channel = "public";
+        // 公共 broker 自己的一套参数，切走再切回不丢
+        public string PublicBroker = "broker.emqx.io";
+        public int PublicPort = 1883;
+        public bool PublicTls = false;
+        public string PublicUsername = "";
+        public string PublicPassword = "";
+        // EMQX Cloud 通道自己的一套参数
+        public string EmqxBroker = "";
+        public int EmqxPort = 8883;
+        public bool EmqxTls = true;
+        public string EmqxUsername = "";
+        public string EmqxPassword = "";
+        // EMQX Platform API 配置（账号级密钥只存本机配置，不写日志、不回显明文）
+        public string EmqxApiBase = "https://cloud-intl.emqx.com/public_api/v1";
+        public string EmqxApiKey = "";
+        public string EmqxApiSecret = "";
+        public string EmqxDeploymentId = "";
+        public string EmqxProjectId = "";
     }
 
     static string RandomToken(int bytes)
@@ -1261,7 +1283,23 @@ class MuseHelper
             "  \"username\": \"" + JsonEscape(c.Username) + "\",\r\n" +
             "  \"password\": \"" + JsonEscape(c.Password) + "\",\r\n" +
             "  \"topic\": \"" + JsonEscape(c.Topic) + "\",\r\n" +
-            "  \"key\": \"" + JsonEscape(c.Key) + "\"\r\n" +
+            "  \"key\": \"" + JsonEscape(c.Key) + "\",\r\n" +
+            "  \"channel\": \"" + JsonEscape(c.Channel) + "\",\r\n" +
+            "  \"publicBroker\": \"" + JsonEscape(c.PublicBroker) + "\",\r\n" +
+            "  \"publicPort\": " + c.PublicPort + ",\r\n" +
+            "  \"publicTls\": " + (c.PublicTls ? "true" : "false") + ",\r\n" +
+            "  \"publicUsername\": \"" + JsonEscape(c.PublicUsername) + "\",\r\n" +
+            "  \"publicPassword\": \"" + JsonEscape(c.PublicPassword) + "\",\r\n" +
+            "  \"emqxBroker\": \"" + JsonEscape(c.EmqxBroker) + "\",\r\n" +
+            "  \"emqxPort\": " + c.EmqxPort + ",\r\n" +
+            "  \"emqxTls\": " + (c.EmqxTls ? "true" : "false") + ",\r\n" +
+            "  \"emqxUsername\": \"" + JsonEscape(c.EmqxUsername) + "\",\r\n" +
+            "  \"emqxPassword\": \"" + JsonEscape(c.EmqxPassword) + "\",\r\n" +
+            "  \"emqxApiBase\": \"" + JsonEscape(c.EmqxApiBase) + "\",\r\n" +
+            "  \"emqxApiKey\": \"" + JsonEscape(c.EmqxApiKey) + "\",\r\n" +
+            "  \"emqxApiSecret\": \"" + JsonEscape(c.EmqxApiSecret) + "\",\r\n" +
+            "  \"emqxDeploymentId\": \"" + JsonEscape(c.EmqxDeploymentId) + "\",\r\n" +
+            "  \"emqxProjectId\": \"" + JsonEscape(c.EmqxProjectId) + "\"\r\n" +
             "}\r\n";
     }
 
@@ -1286,6 +1324,46 @@ class MuseHelper
         c.Password = JsonGetString(json, "password") ?? "";
         c.Topic = JsonGetString(json, "topic") ?? "";
         c.Key = JsonGetString(json, "key") ?? "";
+
+        // 老配置没有通道字段：默认走公共 broker，并把当前生效参数当作公共通道参数。
+        string ch = JsonGetString(json, "channel");
+        c.Channel = ch == "emqx" ? "emqx" : "public";
+        c.PublicBroker = c.Broker;
+        c.PublicPort = c.Port;
+        c.PublicTls = c.Tls;
+        c.PublicUsername = c.Username;
+        c.PublicPassword = c.Password;
+        string pb = JsonGetString(json, "publicBroker");
+        if (pb != null) c.PublicBroker = pb;
+        var ppm = Regex.Match(json, "\"publicPort\"\\s*:\\s*(\\d+)");
+        if (ppm.Success) c.PublicPort = int.Parse(ppm.Groups[1].Value);
+        if (Regex.IsMatch(json, "\"publicTls\"\\s*:\\s*true")) c.PublicTls = true;
+        if (Regex.IsMatch(json, "\"publicTls\"\\s*:\\s*false")) c.PublicTls = false;
+        string pu = JsonGetString(json, "publicUsername");
+        if (pu != null) c.PublicUsername = pu;
+        string pp = JsonGetString(json, "publicPassword");
+        if (pp != null) c.PublicPassword = pp;
+
+        string eb = JsonGetString(json, "emqxBroker");
+        if (eb != null) c.EmqxBroker = eb;
+        var epm = Regex.Match(json, "\"emqxPort\"\\s*:\\s*(\\d+)");
+        if (epm.Success) c.EmqxPort = int.Parse(epm.Groups[1].Value);
+        if (Regex.IsMatch(json, "\"emqxTls\"\\s*:\\s*false")) c.EmqxTls = false;
+        if (Regex.IsMatch(json, "\"emqxTls\"\\s*:\\s*true")) c.EmqxTls = true;
+        string eu = JsonGetString(json, "emqxUsername");
+        if (eu != null) c.EmqxUsername = eu;
+        string ep = JsonGetString(json, "emqxPassword");
+        if (ep != null) c.EmqxPassword = ep;
+        string ebase = JsonGetString(json, "emqxApiBase");
+        if (!string.IsNullOrEmpty(ebase)) c.EmqxApiBase = ebase;
+        string ekey = JsonGetString(json, "emqxApiKey");
+        if (ekey != null) c.EmqxApiKey = ekey;
+        string esec = JsonGetString(json, "emqxApiSecret");
+        if (esec != null) c.EmqxApiSecret = esec;
+        string edep = JsonGetString(json, "emqxDeploymentId");
+        if (edep != null) c.EmqxDeploymentId = edep;
+        string eproj = JsonGetString(json, "emqxProjectId");
+        if (eproj != null) c.EmqxProjectId = eproj;
         return c;
     }
 
@@ -1301,6 +1379,13 @@ class MuseHelper
                 var fresh = NewMqttConfig();
                 fresh.Enabled = cfg.Enabled; fresh.Broker = cfg.Broker; fresh.Port = cfg.Port;
                 fresh.Tls = cfg.Tls; fresh.Username = cfg.Username; fresh.Password = cfg.Password;
+                fresh.Channel = cfg.Channel;
+                fresh.PublicBroker = cfg.PublicBroker; fresh.PublicPort = cfg.PublicPort; fresh.PublicTls = cfg.PublicTls;
+                fresh.PublicUsername = cfg.PublicUsername; fresh.PublicPassword = cfg.PublicPassword;
+                fresh.EmqxBroker = cfg.EmqxBroker; fresh.EmqxPort = cfg.EmqxPort; fresh.EmqxTls = cfg.EmqxTls;
+                fresh.EmqxUsername = cfg.EmqxUsername; fresh.EmqxPassword = cfg.EmqxPassword;
+                fresh.EmqxApiBase = cfg.EmqxApiBase; fresh.EmqxApiKey = cfg.EmqxApiKey; fresh.EmqxApiSecret = cfg.EmqxApiSecret;
+                fresh.EmqxDeploymentId = cfg.EmqxDeploymentId; fresh.EmqxProjectId = cfg.EmqxProjectId;
                 File.WriteAllText(MqttConfigFile, MqttConfigToJson(fresh));
                 return fresh;
             }
@@ -1566,6 +1651,7 @@ class MuseHelper
     }
 
     static volatile string MqttState = "disabled";
+    static volatile string MqttLastError = "";
     static volatile bool MqttRestartRequested = false;
     static MqttClient MqttConn = null;
 
@@ -1633,12 +1719,13 @@ class MuseHelper
             if (cfg == null || !cfg.Enabled)
             {
                 MqttState = "disabled";
+                MqttLastError = "";
                 Thread.Sleep(5000);
                 continue;
             }
             byte[] key;
             try { key = Convert.FromBase64String(cfg.Key); }
-            catch { MqttState = "bad-key"; Thread.Sleep(5000); continue; }
+            catch { MqttState = "bad-key"; MqttLastError = "密钥不是有效的 Base64"; Thread.Sleep(5000); continue; }
             var client = new MqttClient();
             MqttConn = client;
             MqttRestartRequested = false;
@@ -1646,12 +1733,14 @@ class MuseHelper
             if (!client.Connect(cfg, clientId, cfg.Topic + "/online"))
             {
                 MqttState = "disconnected";
+                MqttLastError = string.IsNullOrEmpty(client.LastError) ? "无法连接 broker" : client.LastError;
                 Log("MQTT connect failed " + cfg.Broker + ":" + cfg.Port + " " + client.LastError);
                 Thread.Sleep(backoffSec * 1000);
                 backoffSec = Math.Min(30, backoffSec * 2);
                 continue;
             }
             backoffSec = 2;
+            MqttLastError = "";
             MqttState = "connected";
             Log("MQTT connected " + cfg.Broker + ":" + cfg.Port + " topic=" + cfg.Topic);
             try
@@ -1702,6 +1791,7 @@ class MuseHelper
             }
             catch (Exception ex)
             {
+                MqttLastError = string.IsNullOrEmpty(ex.Message) ? "连接已断开" : ex.Message;
                 Log("MQTT disconnected: " + ex.Message);
             }
             MqttState = MqttRestartRequested ? "restarting" : "disconnected";
@@ -1714,376 +1804,6 @@ class MuseHelper
     static Form MainFormRef = null;
 
     // 主窗口：照 DeepSeek 启动器的样子——左侧导航 + 右侧页面，关窗缩回托盘不退出。
-    static void ShowMainWindow()
-    {
-        if (MainFormRef != null && !MainFormRef.IsDisposed)
-        {
-            MainFormRef.Show();
-            MainFormRef.WindowState = FormWindowState.Normal;
-            MainFormRef.Activate();
-            return;
-        }
-        var form = new Form();
-        MainFormRef = form;
-        form.Text = "Muse小助手";
-        form.Size = new Size(660, 520);
-        form.StartPosition = FormStartPosition.CenterScreen;
-        form.FormBorderStyle = FormBorderStyle.FixedSingle;
-        form.MaximizeBox = false;
-        form.Font = new Font("Microsoft YaHei UI", 10f);
-        try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-        form.FormClosing += delegate(object sender, FormClosingEventArgs e)
-        {
-            e.Cancel = true;
-            form.Hide();
-        };
 
-        var content = new Panel();
-        content.Dock = DockStyle.Fill;
-        content.BackColor = Color.FromArgb(250, 251, 252);
-        form.Controls.Add(content);
-        var side = new Panel();
-        side.Dock = DockStyle.Left;
-        side.Width = 150;
-        side.BackColor = Color.FromArgb(240, 241, 244);
-        form.Controls.Add(side);
-
-        var pageStatus = new Panel(); pageStatus.Dock = DockStyle.Fill;
-        pageStatus.BackColor = Color.FromArgb(250, 251, 252);
-        content.Controls.Add(pageStatus);
-        var pageMqtt = new Panel(); pageMqtt.Dock = DockStyle.Fill;
-        pageMqtt.BackColor = Color.FromArgb(250, 251, 252); pageMqtt.Visible = false;
-        content.Controls.Add(pageMqtt);
-        var pageAbout = new Panel(); pageAbout.Dock = DockStyle.Fill;
-        pageAbout.BackColor = Color.FromArgb(250, 251, 252); pageAbout.Visible = false;
-        content.Controls.Add(pageAbout);
-
-        Button navStatus = null, navMqtt = null, navAbout = null;
-        Action<int> showPage = delegate(int index)
-        {
-            pageStatus.Visible = index == 0;
-            pageMqtt.Visible = index == 1;
-            pageAbout.Visible = index == 2;
-            navStatus.BackColor = index == 0 ? Color.White : Color.FromArgb(240, 241, 244);
-            navMqtt.BackColor = index == 1 ? Color.White : Color.FromArgb(240, 241, 244);
-            navAbout.BackColor = index == 2 ? Color.White : Color.FromArgb(240, 241, 244);
-        };
-        Func<string, int, int, Button> makeNav = delegate(string text, int y, int index)
-        {
-            var b = new Button();
-            b.Text = text;
-            b.FlatStyle = FlatStyle.Flat;
-            b.FlatAppearance.BorderSize = 0;
-            b.TextAlign = ContentAlignment.MiddleLeft;
-            b.Padding = new Padding(10, 0, 0, 0);
-            b.Location = new Point(8, y);
-            b.Size = new Size(134, 36);
-            b.BackColor = Color.FromArgb(240, 241, 244);
-            b.Cursor = Cursors.Hand;
-            b.Click += delegate { showPage(index); };
-            side.Controls.Add(b);
-            return b;
-        };
-        navStatus = makeNav("小助手状态", 20, 0);
-        navMqtt = makeNav("MQTT 设置", 64, 1);
-        navAbout = makeNav("关于", 108, 2);
-
-        Func<Panel, string, int, int, Button> makeBtn = delegate(Panel page, string text, int x, int y)
-        {
-            var b = new Button();
-            b.Text = text;
-            b.Size = new Size(124, 32);
-            b.Location = new Point(x, y);
-            page.Controls.Add(b);
-            return b;
-        };
-        Func<Panel, string, Label> makeTitle = delegate(Panel page, string text)
-        {
-            var t = new Label();
-            t.Text = text;
-            t.Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
-            t.AutoSize = true;
-            t.Location = new Point(16, 14);
-            page.Controls.Add(t);
-            return t;
-        };
-
-        // 状态页
-        makeTitle(pageStatus, "小助手状态");
-        var pic = new PictureBox();
-        pic.Location = new Point(16, 52);
-        pic.Size = new Size(44, 44);
-        pic.SizeMode = PictureBoxSizeMode.Zoom;
-        try { pic.Image = Icon.ExtractAssociatedIcon(Application.ExecutablePath).ToBitmap(); } catch { }
-        pageStatus.Controls.Add(pic);
-        var lblState = new Label();
-        lblState.AutoSize = true;
-        lblState.Location = new Point(70, 52);
-        lblState.Font = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
-        pageStatus.Controls.Add(lblState);
-        var lblDetail = new Label();
-        lblDetail.AutoSize = true;
-        lblDetail.Location = new Point(70, 80);
-        lblDetail.ForeColor = Color.DimGray;
-        pageStatus.Controls.Add(lblDetail);
-        var pauseBtn = makeBtn(pageStatus, "暂停执行", 16, 112);
-        pauseBtn.Click += delegate { Paused = !Paused; SetState(Paused ? "已暂停" : "空闲"); };
-        var checkBtn = makeBtn(pageStatus, "检查更新", 150, 112);
-        checkBtn.Click += delegate { CheckForUpdate(true); };
-        var dirBtn = makeBtn(pageStatus, "打开目录", 284, 112);
-        dirBtn.Click += delegate { try { Process.Start("explorer.exe", AppDir); } catch { } };
-        var autostartBox = new CheckBox();
-        autostartBox.Text = "开机自启";
-        autostartBox.Location = new Point(16, 156); autostartBox.Width = 110;
-        autostartBox.Checked = AutostartCache;
-        autostartBox.Click += delegate
-        {
-            AutostartGen++;
-            bool turnOn = autostartBox.Checked;
-            AutostartCache = turnOn;
-            var th = new Thread(new ThreadStart(delegate { SetAutostart(turnOn); RefreshAutostartCache(); }));
-            th.IsBackground = true; th.Start();
-        };
-        pageStatus.Controls.Add(autostartBox);
-        var autoUpdateBox = new CheckBox();
-        autoUpdateBox.Text = "自动更新";
-        autoUpdateBox.Location = new Point(150, 156); autoUpdateBox.Width = 110;
-        autoUpdateBox.Checked = AutoUpdateEnabled();
-        autoUpdateBox.Click += delegate { SetAutoUpdate(autoUpdateBox.Checked); };
-        pageStatus.Controls.Add(autoUpdateBox);
-        var lblVersion = new Label();
-        lblVersion.AutoSize = true;
-        lblVersion.Location = new Point(16, 190);
-        lblVersion.ForeColor = Color.DimGray;
-        pageStatus.Controls.Add(lblVersion);
-        var logBox = new TextBox();
-        logBox.Multiline = true; logBox.ReadOnly = true;
-        logBox.ScrollBars = ScrollBars.Vertical;
-        logBox.Location = new Point(16, 218);
-        logBox.Size = new Size(462, 222);
-        logBox.Font = new Font("Consolas", 9f);
-        pageStatus.Controls.Add(logBox);
-
-        // MQTT 页
-        makeTitle(pageMqtt, "MQTT 设置");
-        var cfg = LoadOrCreateMqttConfig();
-        int my = 56;
-        var enabledBox = new CheckBox();
-        enabledBox.Text = "启用 MQTT（文件通道始终保留作兜底）";
-        enabledBox.Location = new Point(16, my); enabledBox.Width = 380;
-        enabledBox.Checked = cfg.Enabled;
-        pageMqtt.Controls.Add(enabledBox);
-        my += 36;
-        Func<string, string, TextBox> addField = delegate(string label, string value)
-        {
-            var l = new Label(); l.Text = label; l.Location = new Point(16, my + 3); l.Width = 80;
-            pageMqtt.Controls.Add(l);
-            var box = new TextBox(); box.Text = value;
-            box.Location = new Point(100, my); box.Width = 378;
-            pageMqtt.Controls.Add(box);
-            my += 36;
-            return box;
-        };
-        var brokerBox = addField("Broker", cfg.Broker);
-        var portBox = addField("端口", cfg.Port.ToString());
-        var tlsBox = new CheckBox();
-        tlsBox.Text = "TLS 加密连接（私有 broker 用 8883 时勾选）";
-        tlsBox.Location = new Point(100, my); tlsBox.Width = 378;
-        tlsBox.Checked = cfg.Tls;
-        pageMqtt.Controls.Add(tlsBox);
-        my += 36;
-        var userBox = addField("用户名", cfg.Username);
-        var passBox = addField("密码", cfg.Password);
-        passBox.UseSystemPasswordChar = true;
-        var topicBox = addField("主题前缀", cfg.Topic);
-        var keyBox = addField("密钥", cfg.Key);
-        var hint = new Label();
-        hint.Text = "智能体读安装目录下的 muse-helper-mqtt.json 自动接入，换主题或密钥后旧配置立刻失效。";
-        hint.ForeColor = Color.DimGray;
-        hint.Location = new Point(16, my + 2); hint.Width = 462; hint.Height = 36;
-        pageMqtt.Controls.Add(hint);
-        my += 44;
-        var regen = makeBtn(pageMqtt, "随机生成主题和密钥", 16, my);
-        regen.Width = 180;
-        regen.Click += delegate
-        {
-            var fresh = NewMqttConfig();
-            topicBox.Text = fresh.Topic;
-            keyBox.Text = fresh.Key;
-        };
-        var save = makeBtn(pageMqtt, "保存并重连", 210, my);
-        save.Click += delegate
-        {
-            var next = new MqttConfig();
-            next.Enabled = enabledBox.Checked;
-            next.Broker = brokerBox.Text.Trim();
-            int port;
-            next.Port = int.TryParse(portBox.Text.Trim(), out port) ? port : 1883;
-            next.Tls = tlsBox.Checked;
-            next.Username = userBox.Text.Trim();
-            next.Password = passBox.Text;
-            next.Topic = topicBox.Text.Trim().Trim('/');
-            next.Key = keyBox.Text.Trim();
-            try { File.WriteAllText(MqttConfigFile, MqttConfigToJson(next)); } catch { }
-            RequestMqttRestart();
-            if (TrayRef != null)
-                TrayRef.ShowBalloonTip(3000, "Muse小助手",
-                    next.Enabled ? "MQTT 配置已保存，正在重连" : "MQTT 已关闭，文件通道继续工作",
-                    ToolTipIcon.Info);
-        };
-
-        // 关于页
-        makeTitle(pageAbout, "关于");
-        var card = new Panel();
-        card.BackColor = Color.White;
-        card.Location = new Point(16, 56);
-        card.Size = new Size(462, 150);
-        pageAbout.Controls.Add(card);
-        var name = new Label();
-        name.Text = "Muse小助手";
-        name.Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
-        name.AutoSize = true; name.Location = new Point(16, 14);
-        card.Controls.Add(name);
-        var ver = new Label();
-        ver.Text = "版本 v" + Version;
-        ver.ForeColor = Color.Gray;
-        ver.AutoSize = true; ver.Location = new Point(16, 46);
-        card.Controls.Add(ver);
-        var desc = new Label();
-        desc.Text = "帮 Muse 操作这台电脑的管理员常驻小助手：点击、打字、截图、执行命令。\r\n指令经 MQTT（加密签名）或文件通道到达，文件通道作兜底。";
-        desc.Location = new Point(16, 74); desc.Width = 430; desc.Height = 44;
-        card.Controls.Add(desc);
-        var dirLabel = new Label();
-        dirLabel.Text = "安装目录：" + AppDir;
-        dirLabel.ForeColor = Color.DimGray;
-        dirLabel.Location = new Point(16, 222); dirLabel.Width = 462;
-        pageAbout.Controls.Add(dirLabel);
-        var exitBtn = makeBtn(pageAbout, "退出小助手", 16, 256);
-        exitBtn.Click += delegate { if (TrayRef != null) TrayRef.Visible = false; Environment.Exit(0); };
-
-        string lastLogTail = "";
-        Action refresh = delegate
-        {
-            int queue = 0;
-            try { queue = Directory.GetFiles(QueueDir, "*.cmd").Length; } catch { }
-            lblState.Text = "状态：" + CurrentState;
-            lblState.ForeColor = Paused ? Color.FromArgb(160, 0, 0)
-                : (CurrentState == "空闲" ? Color.FromArgb(0, 128, 0) : Color.FromArgb(0, 100, 200));
-            lblDetail.Text = "MQTT：" + MqttState + "    队列：" + queue + " 条";
-            pauseBtn.Text = Paused ? "恢复执行" : "暂停执行";
-            if (autostartBox.Checked != AutostartCache) autostartBox.Checked = AutostartCache;
-            lblVersion.Text = "版本 v" + Version +
-                (LatestVersion != null ? "    有新版 v" + LatestVersion : "") +
-                "    上条：" + (LastCommandDesc.Length > 0 ? LastCommandTime + " " + LastCommandDesc : "无");
-            try
-            {
-                if (File.Exists(LogFile))
-                {
-                    string all = File.ReadAllText(LogFile);
-                    string tail = all.Length > 6000 ? all.Substring(all.Length - 6000) : all;
-                    if (tail != lastLogTail)
-                    {
-                        lastLogTail = tail;
-                        logBox.Text = tail;
-                        logBox.SelectionStart = logBox.Text.Length;
-                        logBox.ScrollToCaret();
-                    }
-                }
-            }
-            catch { }
-        };
-        var timer = new System.Windows.Forms.Timer();
-        timer.Interval = 1000;
-        timer.Tick += delegate { if (form.Visible) refresh(); };
-        timer.Start();
-        showPage(0);
-        refresh();
-        form.Show();
-        form.Activate();
-    }
-
-    static void ShowMqttSettings()
-    {
-        var cfg = LoadOrCreateMqttConfig();
-        using (var form = new Form())
-        {
-            form.Text = "Muse小助手 MQTT 设置";
-            form.Width = 460; form.Height = 430;
-            form.StartPosition = FormStartPosition.CenterScreen;
-            form.FormBorderStyle = FormBorderStyle.FixedDialog;
-            form.MaximizeBox = false; form.MinimizeBox = false;
-            int y = 16;
-            Func<string, string, TextBox> addField = delegate(string label, string value)
-            {
-                var l = new Label(); l.Text = label; l.Left = 20; l.Top = y + 3; l.Width = 90;
-                form.Controls.Add(l);
-                var box = new TextBox(); box.Text = value; box.Left = 115; box.Top = y; box.Width = 310;
-                form.Controls.Add(box);
-                y += 34;
-                return box;
-            };
-            var enabledBox = new CheckBox();
-            enabledBox.Text = "启用 MQTT 通道（文件通道始终保留作兜底）";
-            enabledBox.Left = 20; enabledBox.Top = y; enabledBox.Width = 400;
-            enabledBox.Checked = cfg.Enabled;
-            form.Controls.Add(enabledBox);
-            y += 34;
-            var brokerBox = addField("Broker", cfg.Broker);
-            var portBox = addField("端口", cfg.Port.ToString());
-            var tlsBox = new CheckBox();
-            tlsBox.Text = "TLS 加密连接（私有 broker 用 8883 时勾选）";
-            tlsBox.Left = 115; tlsBox.Top = y; tlsBox.Width = 310;
-            tlsBox.Checked = cfg.Tls;
-            form.Controls.Add(tlsBox);
-            y += 34;
-            var userBox = addField("用户名", cfg.Username);
-            var passBox = addField("密码", cfg.Password);
-            passBox.UseSystemPasswordChar = true;
-            var topicBox = addField("主题前缀", cfg.Topic);
-            var keyBox = addField("密钥", cfg.Key);
-            var hint = new Label();
-            hint.Text = "智能体读 %LOCALAPPDATA%\\MuseHelper\\muse-helper-mqtt.json 自动接入。\r\n换主题或密钥后，旧配置立刻失效。当前状态：" + MqttState;
-            hint.Left = 20; hint.Top = y + 2; hint.Width = 420; hint.Height = 40;
-            form.Controls.Add(hint);
-            y += 48;
-            var regen = new Button(); regen.Text = "随机生成主题和密钥";
-            regen.Left = 20; regen.Top = y; regen.Width = 170;
-            regen.Click += delegate
-            {
-                var fresh = NewMqttConfig();
-                topicBox.Text = fresh.Topic;
-                keyBox.Text = fresh.Key;
-            };
-            form.Controls.Add(regen);
-            var save = new Button(); save.Text = "保存并重连";
-            save.Left = 250; save.Top = y; save.Width = 110;
-            save.Click += delegate
-            {
-                var next = new MqttConfig();
-                next.Enabled = enabledBox.Checked;
-                next.Broker = brokerBox.Text.Trim();
-                int port;
-                next.Port = int.TryParse(portBox.Text.Trim(), out port) ? port : 1883;
-                next.Tls = tlsBox.Checked;
-                next.Username = userBox.Text.Trim();
-                next.Password = passBox.Text;
-                next.Topic = topicBox.Text.Trim().Trim('/');
-                next.Key = keyBox.Text.Trim();
-                try { File.WriteAllText(MqttConfigFile, MqttConfigToJson(next)); } catch { }
-                RequestMqttRestart();
-                form.Close();
-                if (TrayRef != null)
-                    TrayRef.ShowBalloonTip(3000, "Muse小助手",
-                        next.Enabled ? "MQTT 配置已保存，正在重连" : "MQTT 已关闭，文件通道继续工作",
-                        ToolTipIcon.Info);
-            };
-            form.Controls.Add(save);
-            var cancel = new Button(); cancel.Text = "取消";
-            cancel.Left = 370; cancel.Top = y; cancel.Width = 60;
-            cancel.Click += delegate { form.Close(); };
-            form.Controls.Add(cancel);
-            form.ShowDialog();
-        }
-    }
-
+    // 界面代码见 MuseUi.cs（v1.3.0 界面优化版）
 }
