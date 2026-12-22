@@ -7,7 +7,8 @@
 都在当前用户的文档目录（`%USERPROFILE%\Documents`）：
 
 - `muse-helper-cmd.txt`：你写指令的地方，一行一条，一批写完一起执行
-- `muse-helper-done.txt`：一批指令执行完后它会更新这个文件的时间
+- `muse-helper-done.txt`：一批指令执行完后更新，第一行是完成时间，后面逐行是每条指令的 `OK`/`FAIL`、耗时和失败原因；先看这里确认每条真的执行了
+- `muse-helper-log.txt`：操作日志，每批每条指令的成败都记在这里，排查问题先看它
 - `muse-helper-shot.jpg`：截图结果
 - `muse-helper-out.txt`：`ps` 命令输出和 `status` 状态
 
