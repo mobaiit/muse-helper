@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.2.3.0")]
-[assembly: AssemblyFileVersion("1.2.3.0")]
+[assembly: AssemblyVersion("1.2.4.0")]
+[assembly: AssemblyFileVersion("1.2.4.0")]
 
 partial class MuseHelper
 {
@@ -235,11 +235,13 @@ partial class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.2.3";
+    const string Version = "1.2.4";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
     static string NotifiedVersion = null;
+    // 更新/首次安装后首次启动要弹的提示文案，窗口显示后清掉
+    static string PendingStartupToast = null;
     static NotifyIcon TrayRef = null;
     static bool AutostartCache = true;
     static ToolStripMenuItem AutostartItemRef = null;
@@ -470,7 +472,20 @@ partial class MuseHelper
             var mqttThread = new Thread(MqttLoop);
             mqttThread.IsBackground = true;
             mqttThread.Start();
-            if (!silentMode) ShowMainWindow();
+            // 更新成功/首次安装后的第一次启动自动弹出主窗口提示新版本，
+            // 靠 lastseenversion 与当前 Version 比对；版本一致的日常自启保持进托盘。
+            string lastSeen = ReadConfigValue("lastseenversion");
+            bool versionChanged = lastSeen != Version;
+            if (versionChanged)
+            {
+                bool freshInstall = string.IsNullOrEmpty(lastSeen) &&
+                    !File.Exists(MqttConfigFile) && !File.Exists(ConfigFile);
+                PendingStartupToast = freshInstall
+                    ? "欢迎使用 Muse小助手 v" + Version + "，先确认一下 MQTT 设置"
+                    : "已更新到 v" + Version;
+                WriteConfigValue("lastseenversion", Version);
+            }
+            if (!silentMode || versionChanged) ShowMainWindow();
             Application.Run();
             return;
         }
@@ -561,7 +576,49 @@ partial class MuseHelper
 
     static void SetAutoUpdate(bool on)
     {
-        try { File.WriteAllText(ConfigFile, "autoupdate=" + (on ? "1" : "0") + "\r\n"); } catch { }
+        WriteConfigValue("autoupdate", on ? "1" : "0");
+    }
+
+    // muse-helper-config.txt 是 key=value 一行一条；读写都保留其他键，
+    // 免得改 autoupdate 时把 lastseenversion 冲掉（反之亦然）。
+    static string ReadConfigValue(string key)
+    {
+        try
+        {
+            if (!File.Exists(ConfigFile)) return null;
+            foreach (string line in File.ReadAllLines(ConfigFile))
+            {
+                int eq = line.IndexOf('=');
+                if (eq > 0 && line.Substring(0, eq).Trim() == key)
+                    return line.Substring(eq + 1).Trim();
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    static void WriteConfigValue(string key, string value)
+    {
+        try
+        {
+            var lines = new List<string>();
+            bool replaced = false;
+            if (File.Exists(ConfigFile))
+            {
+                foreach (string line in File.ReadAllLines(ConfigFile))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq > 0 && line.Substring(0, eq).Trim() == key)
+                    {
+                        if (!replaced) { lines.Add(key + "=" + value); replaced = true; }
+                    }
+                    else if (line.Trim().Length > 0) lines.Add(line);
+                }
+            }
+            if (!replaced) lines.Add(key + "=" + value);
+            File.WriteAllText(ConfigFile, string.Join("\r\n", lines.ToArray()) + "\r\n");
+        }
+        catch { }
     }
 
     static string Sha256Of(string path)
