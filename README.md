@@ -88,6 +88,7 @@ mcs -target:winexe -win32icon:MuseHelper.ico -r:System.Windows.Forms.dll -r:Syst
 
 ## 版本
 
+- v1.2.0：主窗口（双击托盘打开：状态/MQTT/队列/上条指令、暂停/开机自启/自动更新开关、MQTT 设置内嵌、日志区、检查更新/打开目录/退出；关窗缩回托盘）
 - v1.1.2：自动更新后常驻进程不在安装目录时自动搬家并改计划任务（修 v1.1.1 自动更新仍从 Documents 运行、旧文件清不掉的问题）；迁移改为启动最先执行，避免 MQTT 配置被抢先重建
 - v1.1.1：安装与数据目录从 Documents 迁到 `%LOCALAPPDATA%\MuseHelper`，升级自动迁移配置并清理 Documents 旧文件，`ps` 工作目录改为该目录，`status` 新增 `dir=`
 - v1.1.0：MQTT 可选通道——首次启动自动随机生成主题和密钥写进 `muse-helper-mqtt.json`，默认连免费公共 broker，智能体读配置即可发指令；指令/回执 AES 加密加 HMAC 签名、时间戳防重放；托盘新增「MQTT 设置」可改 broker/TLS/账号/主题/密钥或关闭；文件通道保留作兜底，两条通道共用执行队列和 `#id` 去重；`status` 新增 `mqtt=` 状态；仓库附智能体侧客户端 `tools/muse_mqtt.py`

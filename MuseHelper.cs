@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.1.2.0")]
-[assembly: AssemblyFileVersion("1.1.2.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 class MuseHelper
 {
@@ -235,7 +235,7 @@ class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.1.2";
+    const string Version = "1.2.0";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -364,14 +364,7 @@ class MuseHelper
                     Paused ? "已暂停，指令会排队等着，不执行" : "已恢复执行指令", ToolTipIcon.Info);
             };
             menu.Items.Add(pauseItem);
-            tray.DoubleClick += delegate
-            {
-                Paused = !Paused;
-                pauseItem.Checked = Paused;
-                SetState(Paused ? "已暂停" : "空闲");
-                tray.ShowBalloonTip(3000, "Muse小助手",
-                    Paused ? "已暂停，指令会排队等着，不执行" : "已恢复执行指令", ToolTipIcon.Info);
-            };
+            tray.DoubleClick += delegate { ShowMainWindow(); };
             var autostartItem = new ToolStripMenuItem("开机自启");
             AutostartItemRef = autostartItem;
             autostartItem.Checked = AutostartCache;
@@ -402,8 +395,11 @@ class MuseHelper
                 tray.ShowBalloonTip(3000, "Muse小助手", turnOn ? "自动更新已开启，有新版会静默切换" : "自动更新已关闭，只提示不自动装", ToolTipIcon.Info);
             };
             menu.Items.Add(autoUpdateItem);
+            var openItem = new ToolStripMenuItem("打开主窗口");
+            openItem.Click += delegate { ShowMainWindow(); };
+            menu.Items.Add(openItem);
             var mqttItem = new ToolStripMenuItem("MQTT 设置…");
-            mqttItem.Click += delegate { ShowMqttSettings(); };
+            mqttItem.Click += delegate { ShowMainWindow(); };
             menu.Items.Add(mqttItem);
             var checkItem = new ToolStripMenuItem("检查更新");
             checkItem.Click += delegate { CheckForUpdate(true); };
@@ -419,7 +415,7 @@ class MuseHelper
             };
             menu.Items.Add("退出小助手", null, delegate { tray.Visible = false; Environment.Exit(0); });
             tray.ContextMenuStrip = menu;
-            tray.ShowBalloonTip(4000, "Muse小助手", "v" + Version + " 已启动，帮 Muse 更好地操作这台电脑。右键托盘图标可设置开机自启和自动更新。", ToolTipIcon.Info);
+            tray.ShowBalloonTip(4000, "Muse小助手", "v" + Version + " 已启动，帮 Muse 更好地操作这台电脑。双击托盘图标打开主窗口。", ToolTipIcon.Info);
             try { string bak = Application.ExecutablePath + ".bak"; if (File.Exists(bak)) File.Delete(bak); } catch { }
             var updateTimer = new System.Windows.Forms.Timer();
             updateTimer.Interval = 6 * 60 * 60 * 1000;
@@ -503,7 +499,7 @@ class MuseHelper
             Run("schtasks", "/create /tn MuseHelper /tr \"\\\"" + InstallPath + "\\\" --run\" /sc onlogon /rl highest /f");
             Run("schtasks", "/run /tn MuseHelper");
             if (autostartWasOff) Run("schtasks", "/change /tn MuseHelper /disable");
-            MessageBox.Show("Muse小助手已安装并启动（v" + Version + "）。\n它是给 Muse 当手的：帮 Muse 更好地操作这台电脑，包括管理员权限的应用。\n开机登录会自动运行，右键托盘图标可设置开机自启和自动更新。", "Muse小助手");
+            MessageBox.Show("Muse小助手已安装并启动（v" + Version + "）。\n它是给 Muse 当手的：帮 Muse 更好地操作这台电脑，包括管理员权限的应用。\n开机登录会自动运行，双击托盘图标打开主窗口。", "Muse小助手");
         }
         catch (Exception ex)
         {
@@ -1712,6 +1708,208 @@ class MuseHelper
             client.Close();
             if (!MqttRestartRequested) Thread.Sleep(backoffSec * 1000);
         }
+    }
+
+
+    static Form MainFormRef = null;
+
+    // 主窗口：状态、开关、MQTT 设置、日志一页看全；关窗缩回托盘不退出。
+    static void ShowMainWindow()
+    {
+        if (MainFormRef != null && !MainFormRef.IsDisposed)
+        {
+            MainFormRef.Show();
+            MainFormRef.WindowState = FormWindowState.Normal;
+            MainFormRef.Activate();
+            return;
+        }
+        var form = new Form();
+        MainFormRef = form;
+        form.Text = "Muse小助手 v" + Version;
+        form.Width = 640; form.Height = 720;
+        form.StartPosition = FormStartPosition.CenterScreen;
+        try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        form.FormClosing += delegate(object sender, FormClosingEventArgs e)
+        {
+            e.Cancel = true;
+            form.Hide();
+        };
+
+        var title = new Label();
+        title.Text = "Muse小助手  v" + Version;
+        title.Font = new Font("Microsoft YaHei UI", 16, FontStyle.Bold);
+        title.Left = 20; title.Top = 14; title.Width = 400; title.Height = 32;
+        form.Controls.Add(title);
+
+        var stateLabel = new Label();
+        stateLabel.Left = 20; stateLabel.Top = 52; stateLabel.Width = 590; stateLabel.Height = 44;
+        form.Controls.Add(stateLabel);
+
+        int y = 104;
+        var pauseBtn = new Button();
+        pauseBtn.Left = 20; pauseBtn.Top = y; pauseBtn.Width = 170; pauseBtn.Height = 36;
+        pauseBtn.Click += delegate
+        {
+            Paused = !Paused;
+            SetState(Paused ? "已暂停" : "空闲");
+        };
+        form.Controls.Add(pauseBtn);
+
+        var autostartBox = new CheckBox();
+        autostartBox.Text = "开机自启";
+        autostartBox.Left = 210; autostartBox.Top = y + 8; autostartBox.Width = 100;
+        autostartBox.Checked = AutostartCache;
+        autostartBox.Click += delegate
+        {
+            AutostartGen++;
+            bool turnOn = autostartBox.Checked;
+            AutostartCache = turnOn;
+            var th = new Thread(new ThreadStart(delegate { SetAutostart(turnOn); RefreshAutostartCache(); }));
+            th.IsBackground = true; th.Start();
+        };
+        form.Controls.Add(autostartBox);
+
+        var autoUpdateBox = new CheckBox();
+        autoUpdateBox.Text = "自动更新";
+        autoUpdateBox.Left = 320; autoUpdateBox.Top = y + 8; autoUpdateBox.Width = 100;
+        autoUpdateBox.Checked = AutoUpdateEnabled();
+        autoUpdateBox.Click += delegate { SetAutoUpdate(autoUpdateBox.Checked); };
+        form.Controls.Add(autoUpdateBox);
+
+        var checkBtn = new Button();
+        checkBtn.Text = "检查更新";
+        checkBtn.Left = 440; checkBtn.Top = y; checkBtn.Width = 90; checkBtn.Height = 36;
+        checkBtn.Click += delegate { CheckForUpdate(true); };
+        form.Controls.Add(checkBtn);
+
+        var dirBtn = new Button();
+        dirBtn.Text = "打开目录";
+        dirBtn.Left = 540; dirBtn.Top = y; dirBtn.Width = 80; dirBtn.Height = 36;
+        dirBtn.Click += delegate { try { Process.Start("explorer.exe", AppDir); } catch { } };
+        form.Controls.Add(dirBtn);
+        y += 52;
+
+        var mqttTitle = new Label();
+        mqttTitle.Text = "MQTT 通道（文件通道始终保留作兜底）";
+        mqttTitle.Font = new Font("Microsoft YaHei UI", 11, FontStyle.Bold);
+        mqttTitle.Left = 20; mqttTitle.Top = y; mqttTitle.Width = 500;
+        form.Controls.Add(mqttTitle);
+        y += 30;
+
+        var cfg = LoadOrCreateMqttConfig();
+        Func<string, string, TextBox> addField = delegate(string label, string value)
+        {
+            var l = new Label(); l.Text = label; l.Left = 20; l.Top = y + 3; l.Width = 90;
+            form.Controls.Add(l);
+            var box = new TextBox(); box.Text = value; box.Left = 115; box.Top = y; box.Width = 500;
+            form.Controls.Add(box);
+            y += 34;
+            return box;
+        };
+        var enabledBox = new CheckBox();
+        enabledBox.Text = "启用 MQTT";
+        enabledBox.Left = 20; enabledBox.Top = y; enabledBox.Width = 200;
+        enabledBox.Checked = cfg.Enabled;
+        form.Controls.Add(enabledBox);
+        var tlsBox = new CheckBox();
+        tlsBox.Text = "TLS（私有 broker 8883）";
+        tlsBox.Left = 240; tlsBox.Top = y; tlsBox.Width = 260;
+        tlsBox.Checked = cfg.Tls;
+        form.Controls.Add(tlsBox);
+        y += 34;
+        var brokerBox = addField("Broker", cfg.Broker);
+        var portBox = addField("端口", cfg.Port.ToString());
+        var userBox = addField("用户名", cfg.Username);
+        var passBox = addField("密码", cfg.Password);
+        passBox.UseSystemPasswordChar = true;
+        var topicBox = addField("主题前缀", cfg.Topic);
+        var keyBox = addField("密钥", cfg.Key);
+
+        var regen = new Button(); regen.Text = "随机生成主题和密钥";
+        regen.Left = 20; regen.Top = y; regen.Width = 180; regen.Height = 32;
+        regen.Click += delegate
+        {
+            var fresh = NewMqttConfig();
+            topicBox.Text = fresh.Topic;
+            keyBox.Text = fresh.Key;
+        };
+        form.Controls.Add(regen);
+        var save = new Button(); save.Text = "保存并重连";
+        save.Left = 215; save.Top = y; save.Width = 130; save.Height = 32;
+        save.Click += delegate
+        {
+            var next = new MqttConfig();
+            next.Enabled = enabledBox.Checked;
+            next.Broker = brokerBox.Text.Trim();
+            int port;
+            next.Port = int.TryParse(portBox.Text.Trim(), out port) ? port : 1883;
+            next.Tls = tlsBox.Checked;
+            next.Username = userBox.Text.Trim();
+            next.Password = passBox.Text;
+            next.Topic = topicBox.Text.Trim().Trim('/');
+            next.Key = keyBox.Text.Trim();
+            try { File.WriteAllText(MqttConfigFile, MqttConfigToJson(next)); } catch { }
+            RequestMqttRestart();
+            if (TrayRef != null)
+                TrayRef.ShowBalloonTip(3000, "Muse小助手",
+                    next.Enabled ? "MQTT 配置已保存，正在重连" : "MQTT 已关闭，文件通道继续工作",
+                    ToolTipIcon.Info);
+        };
+        form.Controls.Add(save);
+        var exitBtn = new Button(); exitBtn.Text = "退出小助手";
+        exitBtn.Left = 500; exitBtn.Top = y; exitBtn.Width = 115; exitBtn.Height = 32;
+        exitBtn.Click += delegate { if (TrayRef != null) TrayRef.Visible = false; Environment.Exit(0); };
+        form.Controls.Add(exitBtn);
+        y += 46;
+
+        var logTitle = new Label();
+        logTitle.Text = "最近日志";
+        logTitle.Font = new Font("Microsoft YaHei UI", 11, FontStyle.Bold);
+        logTitle.Left = 20; logTitle.Top = y; logTitle.Width = 200;
+        form.Controls.Add(logTitle);
+        y += 28;
+        var logBox = new TextBox();
+        logBox.Multiline = true; logBox.ReadOnly = true;
+        logBox.ScrollBars = ScrollBars.Vertical;
+        logBox.Left = 20; logBox.Top = y; logBox.Width = 595; logBox.Height = 150;
+        logBox.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top | AnchorStyles.Bottom;
+        form.Controls.Add(logBox);
+
+        string lastLogTail = "";
+        Action refresh = delegate
+        {
+            int queue = 0;
+            try { queue = Directory.GetFiles(QueueDir, "*.cmd").Length; } catch { }
+            stateLabel.Text = "状态：" + CurrentState + "    MQTT：" + MqttState + "    队列：" + queue + " 条" +
+                (LatestVersion != null ? "    有新版 v" + LatestVersion : "") +
+                "\r\n上条：" + (LastCommandDesc.Length > 0 ? LastCommandTime + "  " + LastCommandDesc : "无") +
+                "\r\n目录：" + AppDir;
+            pauseBtn.Text = Paused ? "恢复执行" : "暂停执行";
+            if (autostartBox.Checked != AutostartCache) autostartBox.Checked = AutostartCache;
+            try
+            {
+                if (File.Exists(LogFile))
+                {
+                    string all = File.ReadAllText(LogFile);
+                    string tail = all.Length > 6000 ? all.Substring(all.Length - 6000) : all;
+                    if (tail != lastLogTail)
+                    {
+                        lastLogTail = tail;
+                        logBox.Text = tail;
+                        logBox.SelectionStart = logBox.Text.Length;
+                        logBox.ScrollToCaret();
+                    }
+                }
+            }
+            catch { }
+        };
+        var timer = new System.Windows.Forms.Timer();
+        timer.Interval = 1000;
+        timer.Tick += delegate { if (form.Visible) refresh(); };
+        timer.Start();
+        refresh();
+        form.Show();
+        form.Activate();
     }
 
     static void ShowMqttSettings()
