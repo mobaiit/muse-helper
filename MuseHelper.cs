@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.2.2.0")]
-[assembly: AssemblyFileVersion("1.2.2.0")]
+[assembly: AssemblyVersion("1.2.3.0")]
+[assembly: AssemblyFileVersion("1.2.3.0")]
 
 partial class MuseHelper
 {
@@ -235,7 +235,7 @@ partial class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.2.2";
+    const string Version = "1.2.3";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -310,9 +310,36 @@ partial class MuseHelper
         catch { }
     }
 
+    // 统一 TLS：.NET Framework 默认可能只开 TLS1.0，EMQX 要求 TLS1.2+，
+    // SslStream 不设协议会握手失败（SSPI）。3072=TLS1.2，12288=TLS1.3（系统支持才生效）。
+    static void EnsureTls()
+    {
+        try
+        {
+            ServicePointManager.SecurityProtocol =
+                (SecurityProtocolType)(3072 | 12288);
+        }
+        catch
+        {
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+        }
+    }
+
+    static string DescribeException(Exception ex)
+    {
+        var sb = new System.Text.StringBuilder();
+        for (Exception e = ex; e != null; e = e.InnerException)
+        {
+            if (sb.Length > 0) sb.Append(" -> ");
+            sb.Append(e.GetType().Name).Append(": ").Append(e.Message);
+        }
+        return sb.ToString();
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
+        EnsureTls();
         if (args.Length > 0 && args[0] == "--selftest") { SelfTest(); return; }
         if (args.Length != 0 && args[0] == "--ui-preview")
         {
@@ -1511,17 +1538,21 @@ partial class MuseHelper
         {
             lock (writeLock)
             {
-                stream.WriteByte(type);
+                Stream s = stream;
+                if (s == null) throw new IOException("connection closed");
+                s.WriteByte(type);
                 byte[] len = EncLen(payload.Length);
-                stream.Write(len, 0, len.Length);
-                stream.Write(payload, 0, payload.Length);
-                stream.Flush();
+                s.Write(len, 0, len.Length);
+                s.Write(payload, 0, payload.Length);
+                s.Flush();
             }
         }
 
         int ReadByte()
         {
-            int b = stream.ReadByte();
+            Stream s = stream;
+            if (s == null) throw new IOException("connection closed");
+            int b = s.ReadByte();
             if (b < 0) throw new Exception("connection closed");
             return b;
         }
@@ -1545,7 +1576,9 @@ partial class MuseHelper
             int read = 0;
             while (read < length)
             {
-                int n = stream.Read(payload, read, length - read);
+                Stream s = stream;
+                if (s == null) throw new IOException("connection closed");
+                int n = s.Read(payload, read, length - read);
                 if (n <= 0) throw new Exception("connection closed");
                 read += n;
             }
@@ -1565,8 +1598,14 @@ partial class MuseHelper
                 stream = tcp.GetStream();
                 if (cfg.Tls)
                 {
+                    EnsureTls();
                     var ssl = new SslStream(stream, false);
-                    ssl.AuthenticateAsClient(cfg.Broker);
+                    // targetHost 用 broker 域名做 SNI + 证书校验，填 IP 会校验失败。
+                    ssl.AuthenticateAsClient(cfg.Broker,
+                        null,
+                        System.Security.Authentication.SslProtocols.Tls12 |
+                        (System.Security.Authentication.SslProtocols)12288,
+                        false);
                     stream = ssl;
                 }
                 var body = new List<byte>();
@@ -1596,7 +1635,7 @@ partial class MuseHelper
             }
             catch (Exception ex)
             {
-                LastError = ex.Message;
+                LastError = DescribeException(ex);
                 Close();
                 return false;
             }
@@ -1654,9 +1693,11 @@ partial class MuseHelper
 
         public void Close()
         {
-            try { if (stream != null) stream.Close(); } catch { }
-            try { if (tcp != null) tcp.Close(); } catch { }
-            stream = null; tcp = null;
+            // 先原子摘掉引用再关：读线程拿到的是本地副本，不会空引用。
+            Stream s = Interlocked.Exchange(ref stream, null);
+            TcpClient t = Interlocked.Exchange(ref tcp, null);
+            try { if (s != null) s.Close(); } catch { }
+            try { if (t != null) t.Close(); } catch { }
         }
     }
 
@@ -1817,8 +1858,17 @@ partial class MuseHelper
             }
             catch (Exception ex)
             {
-                MqttLastError = string.IsNullOrEmpty(ex.Message) ? "连接已断开" : ex.Message;
-                Log("MQTT disconnected: " + ex.Message);
+                if (MqttRestartRequested)
+                {
+                    // 主动切换通道断开旧连接：不是错误，不记异常日志。
+                    MqttLastError = "";
+                    Log("MQTT disconnected for restart");
+                }
+                else
+                {
+                    MqttLastError = DescribeException(ex);
+                    Log("MQTT disconnected: " + ex.Message);
+                }
             }
             MqttState = MqttRestartRequested ? "restarting" : "disconnected";
             client.Close();

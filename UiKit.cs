@@ -525,3 +525,189 @@ internal class LogConsole : Panel
         rtb.ResumeLayout();
     }
 }
+
+// 应用内 Toast：主窗口右上角滑入的圆角横幅，几秒自动消失，点击关闭。
+internal enum ToastKind { Info, Success, Warning, Error }
+
+internal class ToastBanner : Panel
+{
+    private readonly Label titleLabel;
+    private readonly Label textLabel;
+    private readonly Label closeLabel;
+    private readonly Panel accentBar;
+    private readonly System.Windows.Forms.Timer timer;
+    private int targetTop;
+    private int hideAtTick;
+    public bool Showing;
+
+    public ToastBanner()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        Visible = false;
+        Width = 380;
+        accentBar = new Panel();
+        accentBar.Location = new Point(0, 0);
+        accentBar.Width = 5;
+        Controls.Add(accentBar);
+        titleLabel = new Label();
+        titleLabel.Font = UiTheme.BodyBold;
+        titleLabel.ForeColor = UiTheme.Text;
+        titleLabel.BackColor = Color.Transparent;
+        titleLabel.AutoSize = false;
+        titleLabel.Location = new Point(18, 10);
+        Controls.Add(titleLabel);
+        textLabel = new Label();
+        textLabel.Font = UiTheme.Small;
+        textLabel.ForeColor = UiTheme.SubText;
+        textLabel.BackColor = Color.Transparent;
+        textLabel.AutoSize = false;
+        textLabel.Location = new Point(18, 34);
+        Controls.Add(textLabel);
+        closeLabel = new Label();
+        closeLabel.Text = "\uE711";
+        closeLabel.Font = UiTheme.IconSmall;
+        closeLabel.ForeColor = UiTheme.Muted;
+        closeLabel.BackColor = Color.Transparent;
+        closeLabel.AutoSize = true;
+        closeLabel.Cursor = Cursors.Hand;
+        closeLabel.Click += delegate { HideToast(); };
+        Controls.Add(closeLabel);
+        Click += delegate { HideToast(); };
+        titleLabel.Click += delegate { HideToast(); };
+        textLabel.Click += delegate { HideToast(); };
+        timer = new System.Windows.Forms.Timer();
+        timer.Interval = 16;
+        timer.Tick += delegate
+        {
+            if (Top < targetTop) Top = Math.Min(targetTop, Top + 6);
+            else if (Environment.TickCount >= hideAtTick) HideToast();
+        };
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+        UiDraw.FillRound(g, Color.White, r, 12f);
+        UiDraw.DrawRound(g, UiTheme.BorderHi, r, 12f, 1f);
+    }
+
+    public void ShowToast(string title, string text, ToastKind kind, int rightEdge, int top)
+    {
+        Color accent = kind == ToastKind.Success ? UiTheme.Success :
+                       kind == ToastKind.Warning ? UiTheme.Warning :
+                       kind == ToastKind.Error ? UiTheme.Danger : UiTheme.Info;
+        accentBar.BackColor = accent;
+        accentBar.Height = Height;
+        titleLabel.Text = title ?? "";
+        textLabel.Text = text ?? "";
+        int textW = Width - 18 - 34;
+        titleLabel.Size = new Size(textW, 20);
+        Size sz = TextRenderer.MeasureText(textLabel.Text, UiTheme.Small, new Size(textW, 200),
+            TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
+        int textH = Math.Max(18, Math.Min(72, sz.Height + 2));
+        textLabel.Size = new Size(textW, textH);
+        Height = 34 + textH + 12;
+        accentBar.Height = Height;
+        closeLabel.Location = new Point(Width - 28, 10);
+        Left = rightEdge - Width;
+        targetTop = top;
+        Top = top - Height - 8;
+        Visible = true;
+        BringToFront();
+        Showing = true;
+        hideAtTick = Environment.TickCount + 4200;
+        timer.Start();
+    }
+
+    public void HideToast()
+    {
+        timer.Stop();
+        Visible = false;
+        Showing = false;
+    }
+}
+
+// 应用内模态确认：半透明感遮罩（深色底）+ 居中圆角卡片，替代系统 MessageBox。
+internal class ConfirmOverlay : Panel
+{
+    private readonly CardPanel card;
+    private readonly Label titleLabel;
+    private readonly Label bodyLabel;
+    private readonly ModernButton okBtn;
+    private readonly ModernButton cancelBtn;
+    private Action<bool> callback;
+
+    public ConfirmOverlay()
+    {
+        BackColor = Color.FromArgb(32, 36, 46);
+        Visible = false;
+        card = new CardPanel();
+        card.Size = new Size(440, 232);
+        Controls.Add(card);
+        titleLabel = new Label();
+        titleLabel.Font = UiTheme.H3;
+        titleLabel.ForeColor = UiTheme.Text;
+        titleLabel.BackColor = Color.Transparent;
+        titleLabel.AutoSize = true;
+        titleLabel.Location = new Point(24, 20);
+        card.Controls.Add(titleLabel);
+        bodyLabel = new Label();
+        bodyLabel.Font = UiTheme.Body;
+        bodyLabel.ForeColor = UiTheme.SubText;
+        bodyLabel.BackColor = Color.Transparent;
+        bodyLabel.AutoSize = false;
+        bodyLabel.Location = new Point(24, 52);
+        bodyLabel.Size = new Size(392, 108);
+        card.Controls.Add(bodyLabel);
+        okBtn = new ModernButton();
+        okBtn.Kind = ButtonKind.Primary;
+        okBtn.Text = "确定";
+        okBtn.Size = new Size(104, 38);
+        okBtn.Click += delegate { Finish(true); };
+        card.Controls.Add(okBtn);
+        cancelBtn = new ModernButton();
+        cancelBtn.Kind = ButtonKind.Secondary;
+        cancelBtn.Text = "取消";
+        cancelBtn.Size = new Size(88, 38);
+        cancelBtn.Click += delegate { Finish(false); };
+        card.Controls.Add(cancelBtn);
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        LayoutCard();
+    }
+
+    private void LayoutCard()
+    {
+        card.Left = Math.Max(12, (Width - card.Width) / 2);
+        card.Top = Math.Max(12, (Height - card.Height) / 2);
+        cancelBtn.Location = new Point(card.Width - 24 - 88, card.Height - 24 - 38);
+        okBtn.Location = new Point(card.Width - 24 - 88 - 12 - 104, card.Height - 24 - 38);
+    }
+
+    public void ShowConfirm(string title, string body, Action<bool> cb)
+    {
+        titleLabel.Text = title ?? "";
+        bodyLabel.Text = body ?? "";
+        callback = cb;
+        LayoutCard();
+        Visible = true;
+        BringToFront();
+        okBtn.Focus();
+    }
+
+    private void Finish(bool yes)
+    {
+        Visible = false;
+        Action<bool> cb = callback;
+        callback = null;
+        if (cb != null) cb(yes);
+    }
+}

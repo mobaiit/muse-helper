@@ -234,6 +234,51 @@ partial class MuseHelper
 
         Action refresh = null;
 
+        // 应用内 Toast 与模态确认（替代系统气泡/MessageBox）；窗口隐藏时才用托盘气泡兜底。
+        var toastBanner = new ToastBanner();
+        form.Controls.Add(toastBanner);
+        var confirmOverlay = new ConfirmOverlay();
+        confirmOverlay.Dock = DockStyle.Fill;
+        form.Controls.Add(confirmOverlay);
+        Action<string, string, ToastKind> showToast = delegate(string title, string text, ToastKind kind)
+        {
+            if (form.Visible && form.WindowState != FormWindowState.Minimized)
+                toastBanner.ShowToast(title, text, kind, form.ClientSize.Width - 20, 16);
+            else
+            {
+                try
+                {
+                    if (TrayRef != null)
+                        TrayRef.ShowBalloonTip(4000, title, text,
+                            kind == ToastKind.Error ? ToolTipIcon.Error :
+                            kind == ToastKind.Warning ? ToolTipIcon.Warning : ToolTipIcon.Info);
+                }
+                catch { }
+            }
+        };
+
+        // 可点击链接（安装目录/更新来源/配置文件）：主题色+下划线+Hand 光标+悬停变色，失败走 Toast。
+        Action<string> openFolder = delegate(string path)
+        {
+            try { Process.Start("explorer.exe", "\"" + path + "\""); }
+            catch (Exception ex) { showToast("打开失败", "无法打开文件夹：" + ex.Message, ToastKind.Error); }
+        };
+        Action<string> openUrl = delegate(string url)
+        {
+            try { Process.Start(url); }
+            catch (Exception ex) { showToast("打开失败", "无法打开链接：" + ex.Message, ToastKind.Error); }
+        };
+        Action<Label, string, Action> makeLink = delegate(Label l, string tooltip, Action onClick)
+        {
+            l.ForeColor = UiTheme.AccentLo;
+            l.Font = new Font(l.Font, FontStyle.Underline);
+            l.Cursor = Cursors.Hand;
+            uiTips.SetToolTip(l, tooltip);
+            l.MouseEnter += delegate { l.ForeColor = UiTheme.Accent; };
+            l.MouseLeave += delegate { l.ForeColor = UiTheme.AccentLo; };
+            l.Click += delegate { onClick(); };
+        };
+
         // ================= 状态页 =================
         addHeader(pageStatus, "运行状态", "查看小助手当前状态、执行操作与活动日志。");
 
@@ -283,7 +328,7 @@ partial class MuseHelper
         dirBtn.Glyph = "\uE838";
         dirBtn.Location = new Point(178, 220);
         dirBtn.Size = new Size(126, 42);
-        dirBtn.Click += delegate { try { Process.Start("explorer.exe", AppDir); } catch { } };
+        dirBtn.Click += delegate { openFolder(AppDir); };
         pageStatus.Controls.Add(dirBtn);
 
         pageStatus.Controls.Add(UiLabel("暂停后指令会排队等待，不会丢失。", UiTheme.Small, UiTheme.Muted, 320, 233, true));
@@ -386,19 +431,21 @@ partial class MuseHelper
 
         var dataCard = new CardPanel();
         dataCard.Location = new Point(28, 380);
-        dataCard.Size = new Size(innerW, 132);
+        dataCard.Size = new Size(innerW, 96);
         pageSettings.Controls.Add(dataCard);
         dataCard.Controls.Add(UiLabel("安装与数据", UiTheme.H3, UiTheme.Text, 22, 16, true));
         addTip(dataCard, "配置与日志都保存在此目录；EMQX Platform API Key/Secret 只写入本机配置，不写日志。", 112, 19);
         dataCard.Controls.Add(UiLabel("安装目录", UiTheme.Small, UiTheme.Muted, 22, 54, true));
-        dataCard.Controls.Add(UiEllipsisLabel(AppDir, UiTheme.Body, UiTheme.Text, 130, 50, innerW - 130 - 160));
+        var dataDirLabel = UiEllipsisLabel(AppDir, UiTheme.Body, UiTheme.Text, 130, 50, innerW - 130 - 160);
+        makeLink(dataDirLabel, "点击打开文件夹", delegate { openFolder(AppDir); });
+        dataCard.Controls.Add(dataDirLabel);
         var openDirBtn2 = new ModernButton();
         openDirBtn2.Kind = ButtonKind.Secondary;
         openDirBtn2.Glyph = "\uE838";
         openDirBtn2.Text = "打开目录";
         openDirBtn2.Location = new Point(innerW - 22 - 124, 44);
         openDirBtn2.Size = new Size(124, 32);
-        openDirBtn2.Click += delegate { try { Process.Start("explorer.exe", AppDir); } catch { } };
+        openDirBtn2.Click += delegate { openFolder(AppDir); };
         dataCard.Controls.Add(openDirBtn2);
 
         // ================= MQTT 设置页 =================
@@ -407,8 +454,8 @@ partial class MuseHelper
 
         // 通道选择
         var channelCard = new CardPanel();
-        channelCard.Location = new Point(28, 98);
-        channelCard.Size = new Size(innerW, 82);
+        channelCard.Location = new Point(28, 92);
+        channelCard.Size = new Size(innerW, 78);
         pageMqtt.Controls.Add(channelCard);
         channelCard.Controls.Add(UiLabel("MQTT 通道", UiTheme.H3, UiTheme.Text, 20, 12, true));
         addTip(channelCard, "公共 broker：无需注册，默认连接 broker.emqx.io:1883，主题与 AES 密钥自动随机生成，两个通道共用，指令和回执均加密签名。\r\nEMQX Cloud：填 Platform API Key/Secret 可一键复用或创建 Serverless 部署；Serverless 长期无连接可能被暂停。", 100, 15);
@@ -424,7 +471,7 @@ partial class MuseHelper
         emqxBtn.Location = new Point(190, 40);
         emqxBtn.Size = new Size(160, 32);
         channelCard.Controls.Add(emqxBtn);
-        channelCard.Controls.Add(UiLabel("启用 MQTT", UiTheme.Small, UiTheme.SubText, 400, 46, true));
+        channelCard.Controls.Add(UiLabel("启用 MQTT", UiTheme.Small, UiTheme.SubText, innerW - 20 - 46 - 72, 46, true));
         var enabledToggle = new ToggleSwitch();
         enabledToggle.Location = new Point(innerW - 20 - 46, 42);
         enabledToggle.Checked = cfg.Enabled;
@@ -437,8 +484,8 @@ partial class MuseHelper
 
         // ---------- 公共 broker 面板 ----------
         var publicPanel = new Panel();
-        publicPanel.Location = new Point(0, 192);
-        publicPanel.Size = new Size(contentW, 560);
+        publicPanel.Location = new Point(0, 182);
+        publicPanel.Size = new Size(contentW, 360);
         publicPanel.BackColor = UiTheme.Bg;
         pageMqtt.Controls.Add(publicPanel);
 
@@ -447,6 +494,13 @@ partial class MuseHelper
         cardConn.Size = new Size(innerW, 292);
         publicPanel.Controls.Add(cardConn);
         cardConn.Controls.Add(UiLabel("Broker 连接", UiTheme.H3, UiTheme.Text, 22, 16, true));
+        var cfgPathLabel = UiLabel("配置文件位置", UiTheme.Small, UiTheme.Text, 140, 19, true);
+        makeLink(cfgPathLabel, "点击打开配置文件所在文件夹", delegate
+        {
+            try { Process.Start("explorer.exe", "/select,\"" + MqttConfigFile + "\""); }
+            catch (Exception ex) { showToast("打开失败", "无法打开配置文件位置：" + ex.Message, ToastKind.Error); }
+        });
+        cardConn.Controls.Add(cfgPathLabel);
         addTip(cardConn, "配置文件：%LOCALAPPDATA%\\MuseHelper\\muse-helper-mqtt.json。\r\n更换主题或密钥后旧配置立即失效，智能体需重新读取配置；主题与密钥两个通道共用。", 110, 19);
         Action<string, int, int> fieldLabel = delegate(string text, int x, int y)
         {
@@ -500,13 +554,14 @@ partial class MuseHelper
         pubKeyBox.Location = new Point(352, 232);
         pubKeyBox.Size = new Size(310, 40);
         pubKeyBox.Text = cfg.Key;
+        pubKeyBox.UseSystemPasswordChar = true;
         cardConn.Controls.Add(pubKeyBox);
 
         var pubSaveBtn = new ModernButton();
         pubSaveBtn.Kind = ButtonKind.Primary;
         pubSaveBtn.Glyph = "\uE74E";
         pubSaveBtn.Text = "保存并重连";
-        pubSaveBtn.Location = new Point(28, 374);
+        pubSaveBtn.Location = new Point(28, 306);
         pubSaveBtn.Size = new Size(148, 42);
         publicPanel.Controls.Add(pubSaveBtn);
 
@@ -514,78 +569,79 @@ partial class MuseHelper
         pubRegenBtn.Kind = ButtonKind.Secondary;
         pubRegenBtn.Glyph = "\uE72C";
         pubRegenBtn.Text = "随机生成主题和密钥";
-        pubRegenBtn.Location = new Point(188, 374);
+        pubRegenBtn.Location = new Point(188, 306);
         pubRegenBtn.Size = new Size(196, 42);
         publicPanel.Controls.Add(pubRegenBtn);
 
         // ---------- EMQX Cloud 面板 ----------
         var emqxPanel = new Panel();
-        emqxPanel.Location = new Point(0, 192);
-        emqxPanel.Size = new Size(contentW, 742);
+        emqxPanel.Location = new Point(0, 182);
+        emqxPanel.Size = new Size(contentW, 610);
         emqxPanel.BackColor = UiTheme.Bg;
         emqxPanel.Visible = false;
         pageMqtt.Controls.Add(emqxPanel);
 
         var emqxCard = new CardPanel();
         emqxCard.Location = new Point(28, 0);
-        emqxCard.Size = new Size(innerW, 330);
+        emqxCard.Size = new Size(innerW, 300);
         emqxPanel.Controls.Add(emqxCard);
         emqxCard.Controls.Add(UiLabel("EMQX Cloud Platform API", UiTheme.H3, UiTheme.Text, 22, 12, true));
         addTip(emqxCard, "在 EMQX Cloud 控制台 → Settings → Platform API Key 创建（需 Deployment 管理权限）。\r\n国际站与国内站域名不同，填错区域 Key 会验证失败；Key/Secret 只存本机配置，不写日志。\r\n点击「一键创建并启用」会自动复用已有 Serverless 部署，没有则新建（新建前会弹确认；建议先在控制台把消费限额设为 0）。", 216, 15);
 
         emqxCard.Controls.Add(UiLabel("API 基础地址", UiTheme.Small, UiTheme.SubText, 22, 40, true));
         var apiBaseBox = new InputBox();
-        apiBaseBox.Location = new Point(22, 56);
-        apiBaseBox.Size = new Size(innerW - 44, 38);
+        apiBaseBox.Location = new Point(22, 52);
+        apiBaseBox.Size = new Size(innerW - 44, 36);
         apiBaseBox.Text = EmqxNormalizeBase(cfg.EmqxApiBase);
         emqxCard.Controls.Add(apiBaseBox);
 
-        emqxCard.Controls.Add(UiLabel("Platform API Key", UiTheme.Small, UiTheme.SubText, 22, 104, true));
+        emqxCard.Controls.Add(UiLabel("Platform API Key", UiTheme.Small, UiTheme.SubText, 22, 96, true));
         var apiKeyBox = new InputBox();
-        apiKeyBox.Location = new Point(22, 120);
+        apiKeyBox.Location = new Point(22, 112);
         apiKeyBox.Size = new Size(310, 38);
         apiKeyBox.Text = cfg.EmqxApiKey;
+        apiKeyBox.UseSystemPasswordChar = true;
         emqxCard.Controls.Add(apiKeyBox);
 
-        emqxCard.Controls.Add(UiLabel("API Secret", UiTheme.Small, UiTheme.SubText, 352, 104, true));
+        emqxCard.Controls.Add(UiLabel("API Secret", UiTheme.Small, UiTheme.SubText, 352, 96, true));
         var apiSecretBox = new InputBox();
-        apiSecretBox.Location = new Point(352, 120);
+        apiSecretBox.Location = new Point(352, 112);
         apiSecretBox.Size = new Size(310, 38);
         apiSecretBox.Text = cfg.EmqxApiSecret;
         apiSecretBox.UseSystemPasswordChar = true;
         emqxCard.Controls.Add(apiSecretBox);
 
-        emqxCard.Controls.Add(UiLabel("云平台（新建部署时用）", UiTheme.Small, UiTheme.SubText, 22, 168, true));
+        emqxCard.Controls.Add(UiLabel("云平台（新建部署时用）", UiTheme.Small, UiTheme.SubText, 22, 156, true));
         var platformBox = new InputBox();
-        platformBox.Location = new Point(22, 184);
+        platformBox.Location = new Point(22, 172);
         platformBox.Size = new Size(310, 38);
         platformBox.Text = cfg.EmqxPlatform;
         emqxCard.Controls.Add(platformBox);
-        emqxCard.Controls.Add(UiLabel("区域（新建部署时用）", UiTheme.Small, UiTheme.SubText, 352, 168, true));
+        emqxCard.Controls.Add(UiLabel("区域（新建部署时用）", UiTheme.Small, UiTheme.SubText, 352, 156, true));
         var regionBox = new InputBox();
-        regionBox.Location = new Point(352, 184);
+        regionBox.Location = new Point(352, 172);
         regionBox.Size = new Size(310, 38);
         regionBox.Text = cfg.EmqxRegion;
         emqxCard.Controls.Add(regionBox);
-        addTip(emqxCard, "国际站默认 aws / us-east-1。国内站（cloud.emqx.com）的平台与区域取值请照控制台已有部署的 platform / region 填写，填错创建会报错；已有部署时这两个值不参与连接。", 180, 171);
+        addTip(emqxCard, "国际站默认 aws / us-east-1。国内站（cloud.emqx.com）的平台与区域取值请照控制台已有部署的 platform / region 填写，填错创建会报错；已有部署时这两个值不参与连接。", 180, 159);
 
         var createBtn = new ModernButton();
         createBtn.Kind = ButtonKind.Primary;
         createBtn.Glyph = "\uE753";
         createBtn.Text = "一键创建并启用";
-        createBtn.Location = new Point(22, 236);
+        createBtn.Location = new Point(22, 218);
         createBtn.Size = new Size(190, 38);
         emqxCard.Controls.Add(createBtn);
-        var emqxStatusLabel = UiLabel("尚未执行", UiTheme.Small, UiTheme.SubText, 22, 282, false);
-        emqxStatusLabel.Size = new Size(innerW - 44, 34);
+        var emqxStatusLabel = UiLabel("尚未执行", UiTheme.Small, UiTheme.SubText, 22, 262, false);
+        emqxStatusLabel.Size = new Size(innerW - 44, 30);
         emqxCard.Controls.Add(emqxStatusLabel);
 
         var emqxConnCard = new CardPanel();
-        emqxConnCard.Location = new Point(28, 344);
-        emqxConnCard.Size = new Size(innerW, 246);
+        emqxConnCard.Location = new Point(28, 312);
+        emqxConnCard.Size = new Size(innerW, 232);
         emqxPanel.Controls.Add(emqxConnCard);
         emqxConnCard.Controls.Add(UiLabel("部署连接信息", UiTheme.H3, UiTheme.Text, 22, 12, true));
-        addTip(emqxConnCard, "EMQX Serverless 不支持通过 Platform API 创建 MQTT 账号：请到控制台 → 访问控制 → 认证，添加该部署的 MQTT 用户名/密码后填到上面，再点「保存并重连」。\r\nstatus 回执里 mqtt=connected 即成功；长期无连接部署可能被系统暂停，连接失败时可在页面右上角看到状态，也可一键切回公共 broker。", 122, 15);
+        addTip(emqxConnCard, "EMQX Serverless 不支持通过 Platform API 创建 MQTT 账号：请到控制台 → 访问控制 → 认证，添加该部署的 MQTT 用户名/密码后填到上面，再点「保存并重连」。\r\nBroker 地址请填域名不要填 IP：TLS 证书按域名校验（SNI），填 IP 会握手失败。status 回执里 mqtt=connected 即成功；长期无连接部署可能被系统暂停，连接失败时可在页面右上角看到状态，也可一键切回公共 broker。", 122, 15);
         Action<string, int, int> emqxFieldLabel = delegate(string text, int x, int y)
         {
             emqxConnCard.Controls.Add(UiLabel(text, UiTheme.Small, UiTheme.SubText, x, y, true));
@@ -638,13 +694,14 @@ partial class MuseHelper
         emqxKeyBox.Location = new Point(352, 186);
         emqxKeyBox.Size = new Size(310, 38);
         emqxKeyBox.Text = cfg.Key;
+        emqxKeyBox.UseSystemPasswordChar = true;
         emqxConnCard.Controls.Add(emqxKeyBox);
 
         var emqxSaveBtn = new ModernButton();
         emqxSaveBtn.Kind = ButtonKind.Primary;
         emqxSaveBtn.Glyph = "\uE74E";
         emqxSaveBtn.Text = "保存并重连";
-        emqxSaveBtn.Location = new Point(28, 604);
+        emqxSaveBtn.Location = new Point(28, 556);
         emqxSaveBtn.Size = new Size(148, 42);
         emqxPanel.Controls.Add(emqxSaveBtn);
 
@@ -652,7 +709,7 @@ partial class MuseHelper
         emqxRegenBtn.Kind = ButtonKind.Secondary;
         emqxRegenBtn.Glyph = "\uE72C";
         emqxRegenBtn.Text = "随机生成主题和密钥";
-        emqxRegenBtn.Location = new Point(188, 604);
+        emqxRegenBtn.Location = new Point(188, 556);
         emqxRegenBtn.Size = new Size(196, 42);
         emqxPanel.Controls.Add(emqxRegenBtn);
 
@@ -716,7 +773,10 @@ partial class MuseHelper
         string pendingChannelName = "";
         Action<string, string, ToolTipIcon> toast = delegate(string title, string text, ToolTipIcon icon)
         {
-            try { if (TrayRef != null) TrayRef.ShowBalloonTip(4000, title, text, icon); } catch { }
+            ToastKind kind = icon == ToolTipIcon.Error ? ToastKind.Error :
+                             icon == ToolTipIcon.Warning ? ToastKind.Warning : ToastKind.Info;
+            if (text != null && (text.IndexOf("已连接") >= 0)) kind = ToastKind.Success;
+            showToast(title, text, kind);
         };
 
         Action saveConfig = delegate
@@ -812,6 +872,7 @@ partial class MuseHelper
             {
                 emqxStatusLabel.ForeColor = UiTheme.Warning;
                 emqxStatusLabel.Text = "请先填写 Platform API Key 和 API Secret。";
+                showToast("Muse小助手", "请先填写 Platform API Key 和 API Secret。", ToastKind.Warning);
                 return;
             }
             createBtn.Enabled = false;
@@ -848,15 +909,19 @@ partial class MuseHelper
                     bool yes = false;
                     try
                     {
-                        form.Invoke(new Action(delegate
+                        using (var done = new ManualResetEvent(false))
                         {
-                            yes = MessageBox.Show(form,
-                                "没有找到可复用的 Serverless 部署，将新建一个（平台 " +
-                                (platform.Length > 0 ? platform : "aws") + " / 区域 " +
-                                (region.Length > 0 ? region : "us-east-1") + "）。\r\n\r\n" +
-                                "Serverless 有每月免费额度，超出后可能计费。建议先在 EMQX Cloud 控制台把消费限额设为 0，额度用完自动停、不会扣费。\r\n\r\n确定创建吗？",
-                                "创建 EMQX Cloud 部署", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK;
-                        }));
+                            form.BeginInvoke(new Action(delegate
+                            {
+                                confirmOverlay.ShowConfirm("创建 EMQX Cloud 部署",
+                                    "没有找到可复用的 Serverless 部署，将新建一个（平台 " +
+                                    (platform.Length > 0 ? platform : "aws") + " / 区域 " +
+                                    (region.Length > 0 ? region : "us-east-1") + "）。\r\n\r\n" +
+                                    "Serverless 有每月免费额度，超出后可能计费。建议先在 EMQX Cloud 控制台把消费限额设为 0，额度用完自动停、不会扣费。\r\n\r\n确定创建吗？",
+                                    delegate(bool y) { yes = y; done.Set(); });
+                            }));
+                            done.WaitOne();
+                        }
                     }
                     catch { yes = false; }
                     return yes;
@@ -958,13 +1023,16 @@ partial class MuseHelper
         infoAbout.Location = new Point(28, 306);
         infoAbout.Size = new Size(innerW, 188);
         pageAbout.Controls.Add(infoAbout);
-        Action<int, string, string> aboutRow = delegate(int y, string label, string value)
+        Func<int, string, string, Label> aboutRow = delegate(int y, string label, string value)
         {
             infoAbout.Controls.Add(UiLabel(label, UiTheme.Small, UiTheme.Muted, 22, y + 2, true));
-            infoAbout.Controls.Add(UiEllipsisLabel(value, UiTheme.Body, UiTheme.Text, 130, y, innerW - 130 - 110));
+            var valueLabel = UiEllipsisLabel(value, UiTheme.Body, UiTheme.Text, 130, y, innerW - 130 - 110);
+            infoAbout.Controls.Add(valueLabel);
+            return valueLabel;
         };
-        aboutRow(12, "安装目录", AppDir);
-        aboutRow(58, "更新来源", "github.com/mobaiit/muse-helper");
+        makeLink(aboutRow(12, "安装目录", AppDir), "点击打开文件夹", delegate { openFolder(AppDir); });
+        makeLink(aboutRow(58, "更新来源", "github.com/mobaiit/muse-helper/releases"), "点击打开更新页面",
+            delegate { openUrl("https://github.com/mobaiit/muse-helper/releases"); });
         aboutRow(104, "当前版本", "v" + Version + " · 界面优化 + EMQX Cloud");
         aboutRow(150, "运行方式", "系统托盘常驻 · 关闭窗口后继续运行");
         for (int i = 0; i < 3; i++)
@@ -981,7 +1049,7 @@ partial class MuseHelper
         openDirBtn.Text = "打开";
         openDirBtn.Location = new Point(innerW - 22 - 88, 7);
         openDirBtn.Size = new Size(88, 30);
-        openDirBtn.Click += delegate { try { Process.Start("explorer.exe", AppDir); } catch { } };
+        openDirBtn.Click += delegate { openFolder(AppDir); };
         infoAbout.Controls.Add(openDirBtn);
         var visitBtn = new ModernButton();
         visitBtn.Kind = ButtonKind.Secondary;
@@ -989,7 +1057,7 @@ partial class MuseHelper
         visitBtn.Text = "访问";
         visitBtn.Location = new Point(innerW - 22 - 88, 53);
         visitBtn.Size = new Size(88, 30);
-        visitBtn.Click += delegate { try { Process.Start("https://github.com/mobaiit/muse-helper"); } catch { } };
+        visitBtn.Click += delegate { openUrl("https://github.com/mobaiit/muse-helper/releases"); };
         infoAbout.Controls.Add(visitBtn);
 
         var exitBtn = new ModernButton();
@@ -1005,7 +1073,7 @@ partial class MuseHelper
         };
         pageAbout.Controls.Add(exitBtn);
         pageAbout.Controls.Add(UiLabel("退出后将停止后台监听与 MQTT 连接。", UiTheme.Small, UiTheme.Muted, 184, 527, true));
-        pageAbout.Controls.Add(UiLabel("关闭窗口不会退出，小助手会继续在系统托盘运行。", UiTheme.Small, UiTheme.Muted, 28, 816, true));
+        pageAbout.Controls.Add(UiLabel("关闭窗口不会退出，小助手会继续在系统托盘运行。", UiTheme.Small, UiTheme.Muted, 28, 570, true));
 
         // ================= 每秒刷新 =================
         refresh = delegate
@@ -1093,62 +1161,102 @@ partial class MuseHelper
             catch { }
         };
 
-        // ---------- 窗口缩放自适应 + MQTT 页纵向压缩 ----------
-        // MQTT 页内容偏长：纵向坐标/卡片高度整体压到 85%，默认窗口下基本不用滚。
-        Action<Control, double> scaleY = null;
-        scaleY = delegate(Control parent, double f)
+        // ---------- 窗口缩放：锚定布局，控件不缩放变形 ----------
+        // 固定控件保持原尺寸；卡片/全宽输入框宽度跟随；右侧控件右锚定；
+        // 三张指标卡等分宽度；日志区高度跟随。禁止按比例缩放坐标/尺寸。
+        AnchorStyles aTR = AnchorStyles.Top | AnchorStyles.Right;
+        AnchorStyles aTLR = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        hero.Anchor = aTLR; heroTag.Anchor = aTR; lblLast.Anchor = aTLR;
+        liveTag.Anchor = aTR; logConsole.Anchor = aTLR;
+        startupCard.Anchor = aTLR; setAutostartToggle.Anchor = aTR;
+        updateCard.Anchor = aTLR; setAutoUpdateToggle.Anchor = aTR;
+        updateDivider.Anchor = aTLR; checkBtn.Anchor = aTR;
+        dataCard.Anchor = aTLR; openDirBtn2.Anchor = aTR;
+        channelCard.Anchor = aTLR; enabledToggle.Anchor = aTR; mqttStateTag.Anchor = aTR;
+        foreach (Control c in channelCard.Controls)
+            if (c is Label && c.Text == "启用 MQTT") c.Anchor = aTR;
+        publicPanel.Anchor = aTLR; emqxPanel.Anchor = aTLR;
+        cardConn.Anchor = aTLR;
+        emqxCard.Anchor = aTLR; apiBaseBox.Anchor = aTLR;
+        emqxStatusLabel.Anchor = aTLR;
+        emqxConnCard.Anchor = aTLR;
+        // MQTT 两页字段不用左右锚定：左列框若左右锚定会拉满整行盖住右列（先添加的控件在上层）。
+        // 改为 Resize 时按卡片宽度显式排两列，固定控件尺寸不变。
+        Func<Control, string, Control> findLabel = delegate(Control parent, string text)
         {
             foreach (Control c in parent.Controls)
-            {
-                c.Top = (int)Math.Round(c.Top * f);
-                if (c is Panel) c.Height = (int)Math.Round(c.Height * f);
-                scaleY(c, f);
-            }
+                if (c is Label && c.Text == text) return c;
+            return null;
         };
-        scaleY(pageMqtt, 0.85);
-        pageMqtt.AutoScrollMinSize = new Size(0, 810);
+        Action layoutMqtt = delegate
+        {
+            int cardW = Math.Max(560, pageMqtt.ClientSize.Width - 56);
+            int colW = (cardW - 22 - 20 - 22) / 2;
+            int col2X = 22 + colW + 20;
+            // 公共页
+            int tlsX = cardW - 22 - 46;
+            int portX = tlsX - 18 - 100;
+            pubBrokerBox.Width = Math.Max(200, portX - 20 - 22);
+            pubPortBox.Left = portX; pubTlsToggle.Left = tlsX;
+            Control l;
+            l = findLabel(cardConn, "端口"); if (l != null) l.Left = portX;
+            l = findLabel(cardConn, "TLS 加密"); if (l != null) l.Left = tlsX;
+            pubUserBox.Width = colW; pubTopicBox.Width = colW;
+            pubPassBox.Left = col2X; pubPassBox.Width = colW;
+            pubKeyBox.Left = col2X; pubKeyBox.Width = colW;
+            l = findLabel(cardConn, "密码"); if (l != null) l.Left = col2X;
+            l = findLabel(cardConn, "密钥"); if (l != null) l.Left = col2X;
+            // EMQX 页
+            apiKeyBox.Width = colW; platformBox.Width = colW;
+            apiSecretBox.Left = col2X; apiSecretBox.Width = colW;
+            regionBox.Left = col2X; regionBox.Width = colW;
+            l = findLabel(emqxCard, "API Secret"); if (l != null) l.Left = col2X;
+            foreach (Control c in emqxCard.Controls)
+                if (c is Label && c.Text.StartsWith("区域")) c.Left = col2X;
+            emqxBrokerBox.Width = Math.Max(200, portX - 20 - 22);
+            emqxPortBox.Left = portX; emqxTlsToggle.Left = tlsX;
+            l = findLabel(emqxConnCard, "端口"); if (l != null) l.Left = portX;
+            l = findLabel(emqxConnCard, "TLS 加密"); if (l != null) l.Left = tlsX;
+            emqxUserBox.Width = colW; emqxTopicBox.Width = colW;
+            emqxPassBox.Left = col2X; emqxPassBox.Width = colW;
+            emqxKeyBox.Left = col2X; emqxKeyBox.Width = colW;
+            l = findLabel(emqxConnCard, "密码"); if (l != null) l.Left = col2X;
+            l = findLabel(emqxConnCard, "密钥"); if (l != null) l.Left = col2X;
+        };
+        heroAbout.Anchor = aTLR; descLabel.Anchor = aTLR;
+        infoAbout.Anchor = aTLR; openDirBtn.Anchor = aTR; visitBtn.Anchor = aTR;
+        foreach (Control c in infoAbout.Controls)
+            if (c is Label && !c.AutoSize) c.Anchor = aTLR;
+        foreach (Control c in dataCard.Controls)
+            if (c is Label && !c.AutoSize) c.Anchor = aTLR;
+        sideVersionLabel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+        sideHintLabel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+        pageMqtt.AutoScrollMinSize = new Size(0, 800);
 
-        // 记录设计尺寸，Resize 时按父容器宽度比例重排横向位置/宽度；日志区高度随窗口走。
-        var designBounds = new Dictionary<Control, Rectangle>();
-        var designParentW = new Dictionary<Control, int>();
-        Action<Control> capture = null;
-        capture = delegate(Control parent)
-        {
-            foreach (Control c in parent.Controls)
-            {
-                designBounds[c] = c.Bounds;
-                designParentW[c] = parent.Width;
-                capture(c);
-            }
-        };
-        capture(content);
-        int designContentW = contentW;
         int designClientH = ch;
         int designLogH = logConsole.Height;
-        Action<Control> relayout = null;
-        relayout = delegate(Control parent)
+        Action layoutMetrics = delegate
         {
-            foreach (Control c in parent.Controls)
-            {
-                Rectangle orig;
-                int pw;
-                if (designBounds.TryGetValue(c, out orig) && designParentW.TryGetValue(c, out pw) && pw > 0)
-                {
-                    double ratio = (double)parent.Width / pw;
-                    c.Left = (int)Math.Round(orig.X * ratio);
-                    if (!c.AutoSize) c.Width = Math.Max(24, (int)Math.Round(orig.Width * ratio));
-                }
-                relayout(c);
-            }
+            int avail = pageStatus.ClientSize.Width - 56;
+            if (avail < 300) return;
+            int w = (avail - 24) / 3;
+            metric1.Width = w;
+            metric2.Left = 28 + w + 12; metric2.Width = w;
+            metric3.Left = 28 + (w + 12) * 2; metric3.Width = avail - (w + 12) * 2;
+            mqttSubLabel.Width = Math.Max(60, w - 36);
+            lastDescLabel.Width = Math.Max(60, metric3.Width - 36);
         };
         form.Resize += delegate
         {
-            if (content.Width > 0) relayout(content);
             int dh = form.ClientSize.Height - designClientH;
             logConsole.Height = Math.Max(120, designLogH + dh);
-            sideVersionLabel.Top = designClientH - 62 + dh;
-            sideHintLabel.Top = designClientH - 38 + dh;
+            layoutMetrics();
+            layoutMqtt();
+            if (toastBanner.Showing)
+                toastBanner.Left = form.ClientSize.Width - 20 - toastBanner.Width;
         };
+        layoutMetrics();
+        layoutMqtt();
 
         var timer = new System.Windows.Forms.Timer();
         timer.Interval = 1000;
