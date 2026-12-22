@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
 
 class MuseHelper
 {
@@ -235,7 +235,7 @@ class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.1.1";
+    const string Version = "1.1.2";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -327,6 +327,22 @@ class MuseHelper
         }
         if (runMode)
         {
+            MigrateFromDocuments();
+            // 自动更新是原地替换 exe，老版本在 Documents 时新版也落在那儿：
+            // 常驻进程不在安装目录就把自己搬过去、改计划任务、从新位置重启
+            if (!string.Equals(Application.ExecutablePath, InstallPath, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    File.Copy(Application.ExecutablePath, InstallPath, true);
+                    bool autostartWasOff = TaskExists() && !AutostartEnabled();
+                    Run("schtasks", "/create /tn MuseHelper /tr \"\\\"" + InstallPath + "\\\" --run\" /sc onlogon /rl highest /f");
+                    if (autostartWasOff) Run("schtasks", "/change /tn MuseHelper /disable");
+                    Process.Start(InstallPath, "--run");
+                    return;
+                }
+                catch { }
+            }
             UiContext = SynchronizationContext.Current;
             var tray = new NotifyIcon();
             try { tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { tray.Icon = SystemIcons.Application; }
@@ -643,7 +659,7 @@ class MuseHelper
     static void ApplyUpdate(string latest, string downloadUrl, string digest)
     {
         string tempFile = Path.Combine(AppDir, "muse-helper-new.exe");
-        string current = Application.ExecutablePath;
+        string current = InstallPath;
         string backup = current + ".bak";
         try
         {
@@ -669,12 +685,6 @@ class MuseHelper
                 File.Move(backup, current);
                 throw;
             }
-            try
-            {
-                if (!string.Equals(InstallPath, current, StringComparison.OrdinalIgnoreCase) && File.Exists(InstallPath))
-                    File.Copy(current, InstallPath, true);
-            }
-            catch { }
             Process.Start(current, "--run");
             Environment.Exit(0);
         }
