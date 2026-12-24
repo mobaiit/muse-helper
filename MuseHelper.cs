@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.2.5.0")]
-[assembly: AssemblyFileVersion("1.2.5.0")]
+[assembly: AssemblyVersion("1.2.6.0")]
+[assembly: AssemblyFileVersion("1.2.6.0")]
 
 partial class MuseHelper
 {
@@ -235,7 +235,7 @@ partial class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.2.5";
+    const string Version = "1.2.6";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -302,6 +302,17 @@ partial class MuseHelper
             ok = ok && parsed.Topic == cfg.Topic && parsed.Key == cfg.Key &&
                  parsed.Broker == cfg.Broker && parsed.Port == cfg.Port &&
                  cryptoOk && tamperRejected;
+            // 文件通道签名：带签名通过，无签名/篡改/过期拒绝
+            long now = 1700000000;
+            string fbody = "#id f1\r\n#ts " + now + "\r\nstatus\r\n";
+            string signed = "#sig " + SignFileBatch(fbody, key) + "\r\n" + fbody;
+            string vbody, vreason;
+            bool signOk = VerifyFileBatch(signed, key, now, out vbody, out vreason);
+            bool unsignedRejected = !VerifyFileBatch(fbody, key, now, out vbody, out vreason);
+            bool tamperFileRejected = !VerifyFileBatch(
+                signed.Replace("status", "ps calc"), key, now, out vbody, out vreason);
+            bool staleRejected = !VerifyFileBatch(signed, key, now + 301, out vbody, out vreason);
+            ok = ok && signOk && unsignedRejected && tamperFileRejected && staleRejected;
         }
         catch { ok = false; }
         try
@@ -1249,6 +1260,18 @@ partial class MuseHelper
                         try { File.Delete(queueFile); } catch { }
                         continue;
                     }
+                    // 文件通道必须验签：无签名/签不对/过期直接丢弃，不留队
+                    string queueSource = "queue:" + Path.GetFileName(queueFile);
+                    string verifiedBody;
+                    if (!VerifyFileChannelBatch(raw, queueSource, out verifiedBody))
+                    {
+                        try { File.Delete(queueFile); } catch { }
+                        string rej = RejectedReceipt(queueSource);
+                        try { File.WriteAllText(Path.ChangeExtension(queueFile, ".done"), rej); } catch { }
+                        try { File.WriteAllText(DoneFile, rej); } catch { }
+                        continue;
+                    }
+                    raw = verifiedBody;
                     // 先探一遍暂停状态：要留队的批次不能先删文件
                     var probeLines = new List<string>(raw.Split(new char[] { '\r', '\n' }));
                     string pid; int pTimeout; bool pKeep; bool pWait; List<string> pCmds;
@@ -1267,12 +1290,21 @@ partial class MuseHelper
                         try { File.WriteAllText(DoneFile, receipt); } catch { }
                     }
                 }
-                // 旧指令文件照常工作，行为和以前一致。
+                // 旧指令文件同样必须带签名，无签名一律拒绝。
                 if (File.Exists(CmdFile))
                 {
                     string raw = File.ReadAllText(CmdFile);
                     if (raw.Trim().Length > 0)
                     {
+                        string verifiedBody;
+                        if (!VerifyFileChannelBatch(raw, "cmd-file", out verifiedBody))
+                        {
+                            try { File.WriteAllText(CmdFile, ""); } catch { }
+                            try { File.WriteAllText(DoneFile, RejectedReceipt("cmd-file")); } catch { }
+                        }
+                        else
+                        {
+                        raw = verifiedBody;
                         var probeLines = new List<string>(raw.Split(new char[] { '\r', '\n' }));
                         string pid; int pTimeout; bool pKeep; bool pWait; List<string> pCmds;
                         ParseBatchHeader(probeLines, out pid, out pTimeout, out pKeep, out pWait, out pCmds);
@@ -1284,6 +1316,7 @@ partial class MuseHelper
                             string receipt = ExecuteBatch(raw, "cmd-file", processedIds);
                             if (receipt != null)
                                 File.WriteAllText(DoneFile, receipt);
+                        }
                         }
                     }
                 }
@@ -1494,6 +1527,106 @@ partial class MuseHelper
     {
         using (var h = new HMACSHA256(key))
             return h.ComputeHash(Encoding.UTF8.GetBytes(label));
+    }
+
+    // ---------- 文件通道签名 ----------
+    // 文件通道和 MQTT 用同一把配置密钥、同一套 HMAC-SHA256 派生（标签不同，
+    // 防 MQTT 的签名拿来文件通道重放）。批次格式：
+    //   #sig <base64 HMAC>          必须是第一行
+    //   #id <标识>                  去重，照旧
+    //   #ts <unix 秒>               必填，与本机时间差超过 300 秒丢弃
+    //   <指令...>
+    // 签名覆盖 #sig 行之后的全部内容，规范化方式：逐行 Trim、去掉空行、
+    // 用 \n 连接、UTF-8 编码。没有签名、签不对、缺 #ts 或 #ts 过期的批次
+    // 一律拒绝执行并记日志。密钥读 muse-helper-mqtt.json 的 key。
+    static string CanonicalBatchBody(string body)
+    {
+        var kept = new List<string>();
+        foreach (string line in (body ?? "").Split(new char[] { '\r', '\n' }))
+        {
+            string t = line.Trim();
+            if (t.Length > 0) kept.Add(t);
+        }
+        return string.Join("\n", kept.ToArray());
+    }
+
+    static string SignFileBatch(string body, byte[] key)
+    {
+        using (var h = new HMACSHA256(DeriveKey(key, "muse-helper-file-mac")))
+            return Convert.ToBase64String(
+                h.ComputeHash(Encoding.UTF8.GetBytes(CanonicalBatchBody(body))));
+    }
+
+    // 验签通过返回 true 并给出去掉 #sig 行的正文；不通过返回 false 和原因。
+    static bool VerifyFileBatch(string raw, byte[] key, long nowUnix,
+        out string body, out string reason)
+    {
+        body = null; reason = null;
+        string text = (raw ?? "").TrimStart('\uFEFF');
+        int nl = text.IndexOf('\n');
+        string first = (nl < 0 ? text : text.Substring(0, nl)).Trim();
+        if (!first.StartsWith("#sig "))
+        {
+            reason = "missing-sig";
+            return false;
+        }
+        body = nl < 0 ? "" : text.Substring(nl + 1);
+        byte[] given;
+        try { given = Convert.FromBase64String(first.Substring(5).Trim()); }
+        catch { reason = "bad-sig-format"; return false; }
+        byte[] expect;
+        using (var h = new HMACSHA256(DeriveKey(key, "muse-helper-file-mac")))
+            expect = h.ComputeHash(Encoding.UTF8.GetBytes(CanonicalBatchBody(body)));
+        if (given.Length != expect.Length) { reason = "bad-sig"; return false; }
+        int diff = 0;
+        for (int i = 0; i < given.Length; i++) diff |= given[i] ^ expect[i];
+        if (diff != 0) { reason = "bad-sig"; return false; }
+        long ts = 0;
+        foreach (string line in body.Split(new char[] { '\r', '\n' }))
+        {
+            string t = line.Trim();
+            if (t.StartsWith("#ts ")) long.TryParse(t.Substring(4).Trim(), out ts);
+        }
+        if (ts == 0) { reason = "missing-ts"; return false; }
+        if (Math.Abs(nowUnix - ts) > 300) { reason = "stale-ts"; return false; }
+        return true;
+    }
+
+    static long UnixNow()
+    {
+        return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+    }
+
+    // 文件通道入口验签：读当前配置密钥。密钥读不到/不合法时拒绝一切文件批次。
+    static bool VerifyFileChannelBatch(string raw, string source, out string body)
+    {
+        body = null;
+        byte[] key;
+        try
+        {
+            var cfg = LoadOrCreateMqttConfig();
+            key = Convert.FromBase64String(cfg.Key);
+            if (key.Length == 0) throw new Exception("empty key");
+        }
+        catch
+        {
+            Log("BATCH rejected source=" + source + " reason=no-key");
+            return false;
+        }
+        string reason;
+        if (!VerifyFileBatch(raw, key, UnixNow(), out body, out reason))
+        {
+            Log("BATCH rejected source=" + source + " reason=" + reason);
+            body = null;
+            return false;
+        }
+        return true;
+    }
+
+    static string RejectedReceipt(string source)
+    {
+        return DateTime.Now.ToString("o") + "\r\nid=-\r\nresult=rejected" +
+               "\r\nsource=" + source + "\r\nREJECTED 签名校验未通过，批次未执行\r\n";
     }
 
     // 线格式：v1.<iv b64>.<密文 b64>.<hmac b64>，先验签再解密。
