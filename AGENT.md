@@ -9,13 +9,27 @@
 - `%LOCALAPPDATA%\MuseHelper` 目录的 `muse-helper-mqtt.json` 是小助手首次启动自动生成的配置（broker、端口、主题、密钥）。读它拿到配置，用仓库里的 `tools/muse_mqtt.py --config <配置路径> <指令...>` 发一批指令，脚本会加密签名、等回执并打印；`capture` 的截图会存成本地 jpg。加 `--online` 只查小助手在不在线。MQTT 批次自动带 `#id` 和 `#ts`，重复 id 回 duplicate，时间戳超过 5 分钟会被丢弃。
 - MQTT 配置里 `enabled` 为 false、脚本连不上或超时，就改走下面的文件通道，不要反复重试 MQTT。
 
-文件通道：
+文件通道（必须签名）：
+
+文件通道和 MQTT 用同一把密钥验签，**没有签名的批次一律拒绝执行**（回执 `result=rejected`，日志记原因）。直接用仓库里的脚本发，不要手写指令文件：
+
+```
+tools/muse_file.py --config <muse-helper-mqtt.json 路径> --dir <%LOCALAPPDATA%\MuseHelper> status
+tools/muse_file.py --config <配置路径> --dir <目录> --batch-file batch.txt
+```
+
+脚本自动加 `#id`、`#ts` 并签名，批次进队列目录，等回执打印。自己实现签名的话格式是：
+
+- 第一行 `#sig <base64 HMAC>`，之后是 `#id`、`#ts <unix 秒>`（必填，与小助手本机时间差超过 300 秒丢弃）和指令行
+- 签名密钥 = HMAC-SHA256(配置里的 `key` 解码后的字节, `"muse-helper-file-mac"`)，和 MQTT 同一套派生、标签不同
+- 被签内容 = `#sig` 行之后的全部内容规范化：逐行去掉首尾空白、去掉空行、用 `\n` 连接、UTF-8 编码，再做 HMAC-SHA256，结果 base64 写进 `#sig` 行
+- 暂停期间留队的批次如果超过 300 秒，恢复时也会因 `#ts` 过期被拒绝，重新发一批即可
 
 都在当前用户的`%LOCALAPPDATA%\MuseHelper` 目录（`%LOCALAPPDATA%\MuseHelper`）：
 
 - `muse-helper-cmd.txt`：你写指令的地方，一行一条，一批写完一起执行
 - `muse-helper-queue\`：结构化队列，一批指令一个 `.cmd` 文件，文件名即执行顺序（建议 `<时间戳>-<id>.cmd`）。先写临时名再改名成 `.cmd` 放进来，避免小助手读到写一半的文件；执行完同名 `.done` 是这一批的回执，队列里的批次不会互相覆盖
-- `muse-helper-done.txt`：最近一批指令执行完后更新，第一行是完成时间，接着是 `id=`、`result=`（`ok`/`partial`/`fail`/`duplicate`）、`source=`，后面逐行是每条指令的 `OK`/`FAIL`、耗时和失败原因；先看这里确认每条真的执行了
+- `muse-helper-done.txt`：最近一批指令执行完后更新，第一行是完成时间，接着是 `id=`、`result=`（`ok`/`partial`/`fail`/`duplicate`/`rejected`）、`source=`，后面逐行是每条指令的 `OK`/`FAIL`、耗时和失败原因；先看这里确认每条真的执行了
 - `muse-helper-log.txt`：操作日志，每批每条指令的成败都记在这里，排查问题先看它
 - `muse-helper-shot.jpg`：截图结果
 - `muse-helper-out.txt`：`ps` 命令输出和 `status` 状态
