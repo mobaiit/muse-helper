@@ -56,7 +56,10 @@ tools/muse_file.py --config <配置路径> --dir <目录> --batch-file batch.txt
 - `sleep 毫秒`：等待
 - `capture`：全屏截图缩到 1280×720；`capture x y 宽 高` 区域截图原生分辨率
 - `ps <命令>`：管理员权限跑 PowerShell，输出写到 `muse-helper-out.txt`
-- `status`：版本号、开机自启、自动更新、屏幕分辨率写到 `muse-helper-out.txt`
+- `status`：版本号、开机自启、自动更新、屏幕分辨率、ESP32 状态写到 `muse-helper-out.txt`
+- `esp32 pair|connect|disconnect|status`：ESP32 板子蓝牙配对（需板子屏幕点「配对」开窗）/连接/断开/状态
+- `airplay start|stop|status`：投屏组件（UxPlay，单独下载放 `%LOCALAPPDATA%\MuseHelper\uxplay\uxplay.exe`）启停/状态，回复写 `muse-helper-out.txt`
+- `esp32 <板子指令>`：直连蓝牙给板子发 HID 指令，如 `esp32 ping`、`esp32 home`、`esp32 move 200 0`、`esp32 click`，回复写 `muse-helper-out.txt` 的 `reply=`
 
 ## 怎么操作才靠谱
 

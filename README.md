@@ -4,6 +4,8 @@
 
 单文件 exe 约 129 KB，托盘常驻，常驻内存几十 MB，空闲 CPU 占用可忽略。双击托盘打开主窗口，日常自启安静进托盘不弹窗。
 
+**v1.2.7**：新增 ESP32 板子蓝牙直连（界面「ESP32 板子」页一键配对连接、托盘看状态、指令 `esp32 <命令>` 给板子发 HID 指令），走板子固件自带 CLI 协议，不经 esp32agent，与 Manina App 共存。另加「投屏」页：检测/引导安装 UxPlay 投屏组件（单独下载放 `%LOCALAPPDATA%\MuseHelper\uxplay\`，不打包进 exe）、一键启停，指令 `airplay start|stop|status`。
+
 **v1.2.6**：文件通道加 HMAC 签名（与 MQTT 同一把密钥、同一套派生），无签名/签不对/时间戳过期的批次一律拒绝执行；新增 `tools/muse_file.py` 签名客户端。旧的无签名写文件方式不再可用。
 
 ## 为什么需要它
@@ -37,6 +39,7 @@
 - `type 文本` 粘贴输入，`key 键名` 按键（如 `key ENTER`、`key ^v`）
 - `capture` 全屏截图，`capture x y 宽 高` 区域截图
 - `ps <命令>` 管理员 PowerShell，`status` 查版本和状态，`sleep 毫秒` 等待
+- `esp32 pair|connect|disconnect|status` 板子蓝牙配对/连接/断开/状态；`esp32 ping|home|move 200 0|click` 直接给板子发 HID 指令，结果写 `muse-helper-out.txt`（配对前先点板子屏幕「配对」开窗）
 
 每条指令的成败、耗时、失败原因写进 `muse-helper-done.txt` 和操作日志 `muse-helper-log.txt`，一条失败不拖垮整批。典型用法：截图认界面，算坐标，发点击和输入，再截图验证，一轮一轮推进，坐标不能按旧界面盲点。
 
@@ -63,7 +66,7 @@
 C#，.NET Framework WinForms。注意要用 .NET Framework 的参考程序集编译，不要用 Mono 的类库，否则单字符 `Split` 这类重载会绑到 .NET Core 才有的方法，在 Windows 上启动就崩。
 
 ```
-csc /target:winexe /codepage:65001 /win32icon:MuseHelper.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Web.Extensions.dll /r:System.Web.dll /out:MuseHelper.exe MuseHelper.cs MuseUi.cs UiKit.cs EmqxCloud.cs
+csc /target:winexe /codepage:65001 /win32icon:MuseHelper.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Core.dll /r:System.Web.Extensions.dll /r:System.Web.dll /r:System.Numerics.dll /r:System.Runtime.WindowsRuntime.dll /r:C:\Windows\System32\WinMetadata\Windows.winmd /out:MuseHelper.exe MuseHelper.cs MuseUi.cs UiKit.cs EmqxCloud.cs Esp32Ble.cs AirPlay.cs
 ```
 
 仓库只放源码，exe 发在 Release 里。

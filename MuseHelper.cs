@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.2.6.0")]
-[assembly: AssemblyFileVersion("1.2.6.0")]
+[assembly: AssemblyVersion("1.2.7.0")]
+[assembly: AssemblyFileVersion("1.2.7.0")]
 
 partial class MuseHelper
 {
@@ -235,7 +235,7 @@ partial class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.2.6";
+    const string Version = "1.2.7";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -312,7 +312,7 @@ partial class MuseHelper
             bool tamperFileRejected = !VerifyFileBatch(
                 signed.Replace("status", "ps calc"), key, now, out vbody, out vreason);
             bool staleRejected = !VerifyFileBatch(signed, key, now + 301, out vbody, out vreason);
-            ok = ok && signOk && unsignedRejected && tamperFileRejected && staleRejected;
+            ok = ok && signOk && unsignedRejected && tamperFileRejected && staleRejected && Esp32CryptoSelfTest();
         }
         catch { ok = false; }
         try
@@ -456,6 +456,46 @@ partial class MuseHelper
             var mqttItem = new ToolStripMenuItem("MQTT 设置…");
             mqttItem.Click += delegate { ShowMainWindow(); };
             menu.Items.Add(mqttItem);
+            var esp32Item = new ToolStripMenuItem("ESP32：未连接");
+            esp32Item.Enabled = false;
+            menu.Items.Add(esp32Item);
+            var esp32PairItem = new ToolStripMenuItem("ESP32 一键配对连接");
+            esp32PairItem.Click += delegate
+            {
+                var th = new Thread(new ThreadStart(delegate
+                {
+                    try
+                    {
+                        string r = Esp32PairAndConnect();
+                        tray.ShowBalloonTip(4000, "ESP32", r, ToolTipIcon.Info);
+                    }
+                    catch (Exception ex)
+                    {
+                        tray.ShowBalloonTip(6000, "ESP32 连接失败",
+                            ex.Message + "（配对前先点板子屏幕「配对」）", ToolTipIcon.Warning);
+                    }
+                }));
+                th.IsBackground = true;
+                th.Start();
+            };
+            menu.Items.Add(esp32PairItem);
+            var airplayItem = new ToolStripMenuItem("投屏：未安装组件");
+            airplayItem.Enabled = false;
+            menu.Items.Add(airplayItem);
+            var airplayToggleItem = new ToolStripMenuItem("启动投屏");
+            airplayToggleItem.Click += delegate
+            {
+                var th = new Thread(new ThreadStart(delegate
+                {
+                    string r;
+                    try { r = AirPlayRunning() ? AirPlayStop() : AirPlayStart(); }
+                    catch (Exception ex) { r = "失败：" + ex.Message; }
+                    tray.ShowBalloonTip(4000, "投屏", r, ToolTipIcon.Info);
+                }));
+                th.IsBackground = true;
+                th.Start();
+            };
+            menu.Items.Add(airplayToggleItem);
             var checkItem = new ToolStripMenuItem("检查更新");
             checkItem.Click += delegate { CheckForUpdate(true); };
             settingsMenu.DropDownItems.Add(checkItem);
@@ -466,6 +506,9 @@ partial class MuseHelper
                 autoUpdateItem.Checked = AutoUpdateEnabled();
                 checkItem.Text = LatestVersion != null ? ("有新版 v" + LatestVersion + "，点此更新") : "检查更新";
                 pauseItem.Checked = Paused;
+                esp32Item.Text = "ESP32：" + Esp32StatusLine();
+                airplayItem.Text = "投屏：" + AirPlayStatusLine();
+                airplayToggleItem.Text = AirPlayRunning() ? "停止投屏" : "启动投屏";
                 statusItem.Text = "Muse小助手 v" + Version + " " + CurrentState +
                     (LastCommandDesc.Length > 0 ? "｜上条 " + LastCommandTime + " " + LastCommandDesc : "");
             };
@@ -1067,7 +1110,9 @@ partial class MuseHelper
                     "version=" + Version + "\r\nautostart=" + AutostartCache + "\r\nautoupdate=" + AutoUpdateEnabled() +
                     "\r\nscreen=" + b.Width + "x" + b.Height +
                     "\r\npaused=" + Paused + "\r\nstate=" + CurrentState + "\r\nmqtt=" + MqttState +
-                    "\r\nqueue=" + PendingQueueFiles().Length + "\r\ndir=" + AppDir + "\r\n");
+                    "\r\nqueue=" + PendingQueueFiles().Length + "\r\nesp32=" + Esp32StatusLine() +
+                    "\r\nairplay=" + AirPlayStatusLine() +
+                    "\r\ndir=" + AppDir + "\r\n");
             }
             else
             {
@@ -1101,6 +1146,31 @@ partial class MuseHelper
         else if (p[0] == "ps" && p.Length >= 2)
         {
             RunPs(t.Substring(3), timeoutMs);
+        }
+        else if (p[0] == "esp32" && p.Length >= 2)
+        {
+            // esp32 pair|connect|disconnect|status，或直接发板子指令：esp32 ping / home / move 200 0 / click
+            string sub = t.Substring(6).Trim();
+            string result;
+            if (sub == "pair") result = Esp32PairAndConnect();
+            else if (sub == "connect") result = Esp32Connect();
+            else if (sub == "disconnect") { Esp32Disconnect(); result = "已断开"; }
+            else if (sub == "status") result = Esp32StatusLine();
+            else result = Esp32Command(sub);
+            File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"),
+                "esp32=" + Esp32StatusLine() + "\r\nreply=" + result + "\r\n");
+        }
+        else if (p[0] == "airplay" && p.Length >= 2)
+        {
+            // airplay start|stop|status：投屏组件（UxPlay）启停与状态
+            string sub = p[1].ToLowerInvariant();
+            string result;
+            if (sub == "start") result = AirPlayStart();
+            else if (sub == "stop") result = AirPlayStop();
+            else if (sub == "status") result = AirPlayStatusLine();
+            else throw new Exception("airplay 只支持 start|stop|status");
+            File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"),
+                "airplay=" + AirPlayStatusLine() + "\r\nreply=" + result + "\r\n");
         }
         else if (p[0] == "capture")
         {
