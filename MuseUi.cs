@@ -1315,16 +1315,29 @@ partial class MuseHelper
 
         var airDlBtn = new ModernButton();
         airDlBtn.Kind = ButtonKind.Secondary;
-        airDlBtn.Text = "打开下载页";
+        airDlBtn.Text = "一键安装投屏组件";
         airDlBtn.Location = new Point(310, 140);
-        airDlBtn.Size = new Size(150, 42);
-        airDlBtn.Click += delegate { AirPlayOpenDownload(); };
+        airDlBtn.Size = new Size(190, 42);
+        airDlBtn.Click += delegate
+        {
+            airDlBtn.Enabled = false;
+            airRun("下载投屏组件中… 0%", delegate
+            {
+                return AirPlayInstall(delegate(int pct)
+                {
+                    try { form.BeginInvoke(new Action(delegate {
+                        lblAirResult.Text = pct < 0 ? "解压安装中…" : "下载投屏组件中… " + pct + "%";
+                        if (pct >= 100 || pct < 0) airDlBtn.Enabled = true;
+                    })); } catch { }
+                });
+            });
+        };
         airCard.Controls.Add(airDlBtn);
 
         var airFolderBtn = new ModernButton();
         airFolderBtn.Kind = ButtonKind.Secondary;
         airFolderBtn.Text = "打开组件目录";
-        airFolderBtn.Location = new Point(474, 140);
+        airFolderBtn.Location = new Point(514, 140);
         airFolderBtn.Size = new Size(160, 42);
         airFolderBtn.Click += delegate { AirPlayOpenFolder(); };
         airCard.Controls.Add(airFolderBtn);

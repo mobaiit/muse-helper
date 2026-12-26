@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.2.7.0")]
-[assembly: AssemblyFileVersion("1.2.7.0")]
+[assembly: AssemblyVersion("1.2.8.0")]
+[assembly: AssemblyFileVersion("1.2.8.0")]
 
 partial class MuseHelper
 {
@@ -235,7 +235,7 @@ partial class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.2.7";
+    const string Version = "1.2.8";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -1168,7 +1168,8 @@ partial class MuseHelper
             if (sub == "start") result = AirPlayStart();
             else if (sub == "stop") result = AirPlayStop();
             else if (sub == "status") result = AirPlayStatusLine();
-            else throw new Exception("airplay 只支持 start|stop|status");
+            else if (sub == "install") result = AirPlayInstall(null);
+            else throw new Exception("airplay 只支持 install|start|stop|status");
             File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"),
                 "airplay=" + AirPlayStatusLine() + "\r\nreply=" + result + "\r\n");
         }
