@@ -146,9 +146,12 @@ partial class MuseHelper
     }
     static BigInteger LeToBig(byte[] le)
     {
-        var be = new byte[le.Length + 1];
-        for (int i = 0; i < le.Length; i++) be[le.Length - 1 - i] = le[i];
-        return new BigInteger(be);
+        // BigInteger(byte[]) 按小端有符号解释：原样拷贝、末尾补 0 防符号位。
+        // 之前把字节倒序拼成大端再喂给它，u 坐标被整体字节翻转（基点 9 变 9<<248），
+        // 算出的公钥/共享密钥与板子对不上，配对回复 MAC 校验必失败。
+        var buf = new byte[le.Length + 1];
+        Buffer.BlockCopy(le, 0, buf, 0, le.Length);
+        return new BigInteger(buf);
     }
     static byte[] BigToLe(BigInteger v, int len)
     {
