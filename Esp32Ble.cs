@@ -45,6 +45,9 @@ partial class MuseHelper
     static int Esp32NextId = 1;
     static string Esp32BoardName = "";
     static string Esp32LastStatus = "";
+    // 状态帧日志限速：板子 1Hz 推状态，不能每帧写一行日志（会把日志和界面刷屏）
+    static long Esp32StatusLogTick = 0;
+    static int Esp32StatusFramesSinceLog = 0;
     // 界面/托盘显示用：未连接 / 已连接 xxx / 连接失败：原因
     static volatile string Esp32StateText = "未连接";
 
@@ -670,6 +673,7 @@ partial class MuseHelper
     static void Esp32DisconnectLocked()
     {
         Esp32OutChar = null; Esp32OutHandler = null;
+        Esp32StatusLogTick = 0; Esp32StatusFramesSinceLog = 0;
         try { if (Esp32Session != null) Esp32Session.Dispose(); } catch { }
         try { if (Esp32Device != null) Esp32Device.Dispose(); } catch { }
         Esp32Device = null; Esp32Session = null; Esp32Mtu = 0; Esp32InChar = null; Esp32Inbox = null;
@@ -782,8 +786,14 @@ partial class MuseHelper
                 {
                     byte[] b;
                     CryptographicBuffer.CopyToByteArray(e.CharacteristicValue, out b);
-                    Log("esp32 rx frame type=0x" + (b.Length > 0 ? b[0].ToString("x2") : "--") + " len=" + b.Length);
-                    try { inbox.Add(b); } catch { }  // 只进本次会话的队列，旧连接通知不串入
+                    try
+                    {
+                        // 通知回调就地消费状态帧：更新 Esp32LastStatus 后丢弃，不再堆进 Esp32Inbox（空闲时只增不减）；
+                        // 指令回复等其它帧返回明文 payload 交给等待者。
+                        byte[] payload = Esp32ConsumeNotifyFrame(b);
+                        if (payload != null) inbox.Add(payload);  // 只进本次会话的队列，旧连接通知不串入
+                    }
+                    catch (Exception ex) { Log("esp32 rx frame error: " + ex.Message); }
                 };
                 Esp32OutHandler = outHandler;
                 outChar.ValueChanged += outHandler;
@@ -845,6 +855,51 @@ partial class MuseHelper
             GattWriteOption.WriteWithResponse), 5000, "蓝牙写入");
         if (st != GattCommunicationStatus.Success)
             throw new Exception("蓝牙写入失败（" + st + "）");
+    }
+
+    // 通知回调（后台线程）里就地处理一帧：
+    //   0x10 数据帧且会话密钥已就绪 → 解密、校验帧序号；
+    //     's' 状态帧：更新 Esp32LastStatus 后丢掉，不进 Esp32Inbox；
+    //     其它（'r' 回复）→ 返回明文 payload 给等待中的指令；
+    //   其余帧（hello/pair 的 0x82/0x81、0xE0 错误）原样返回，交给等待者按原逻辑处理。
+    static byte[] Esp32ConsumeNotifyFrame(byte[] b)
+    {
+        if (b == null || b.Length == 0) return b;
+        if (b[0] != 0x10 || Esp32B2c == null)
+        {
+            Log("esp32 rx frame type=0x" + b[0].ToString("x2") + " len=" + b.Length);
+            return b;
+        }
+        uint ctr;
+        byte[] p = OpenFrame(Esp32B2c, (byte)'B', b, out ctr);
+        if (ctr != Esp32RxCtr + 1)
+        {
+            // 帧序号断了：不改 Esp32RxCtr，原样交给等待者，由它按原逻辑断开重连
+            Log("esp32 rx frame seq gap: got " + ctr + " want " + (Esp32RxCtr + 1) + " len=" + b.Length);
+            return b;
+        }
+        Esp32RxCtr = ctr;
+        if (p.Length > 0 && p[0] == (byte)'s')
+        {
+            Esp32LastStatus = Encoding.UTF8.GetString(p, 1, p.Length - 1);
+            Esp32LogStatusFrame(b.Length);
+            return null;
+        }
+        Log("esp32 rx frame type=0x10 len=" + b.Length);
+        return p;
+    }
+
+    // 状态帧日志限速：1Hz 状态帧最多每 60 秒记一行（带这段时间的帧数），别把日志和界面刷屏
+    static void Esp32LogStatusFrame(int len)
+    {
+        int n = Interlocked.Increment(ref Esp32StatusFramesSinceLog);
+        long now = DateTime.UtcNow.Ticks;
+        if (Esp32StatusLogTick == 0 || now - Esp32StatusLogTick >= TimeSpan.TicksPerMinute)
+        {
+            Esp32StatusLogTick = now;
+            Interlocked.Exchange(ref Esp32StatusFramesSinceLog, 0);
+            Log("esp32 rx frame type=0x10 len=" + len + " (status x" + n + "/60s)");
+        }
     }
 
     static byte[] Esp32WaitPlainLocked(byte wantType, int timeoutMs)
@@ -956,19 +1011,27 @@ partial class MuseHelper
             if (left <= 0) return;
             byte[] frame;
             if (!Esp32Inbox.TryTake(out frame, left)) return;
-            if (frame.Length == 0 || frame[0] != 0x10 || Esp32B2c == null) continue;
-            try
+            if (frame.Length == 0) continue;
+            if (frame[0] == 0x10 && Esp32B2c != null)
             {
-                uint ctr;
-                byte[] p = OpenFrame(Esp32B2c, (byte)'B', frame, out ctr);
-                if (ctr == Esp32RxCtr + 1)
+                try
                 {
-                    Esp32RxCtr = ctr;
-                    if (p.Length > 0 && p[0] == (byte)'s')
-                        Esp32LastStatus = Encoding.UTF8.GetString(p, 1, p.Length - 1);
+                    uint ctr;
+                    byte[] p = OpenFrame(Esp32B2c, (byte)'B', frame, out ctr);
+                    if (ctr == Esp32RxCtr + 1)
+                    {
+                        Esp32RxCtr = ctr;
+                        if (p.Length > 0 && p[0] == (byte)'s')
+                            Esp32LastStatus = Encoding.UTF8.GetString(p, 1, p.Length - 1);
+                    }
                 }
+                catch { }
+                continue;
             }
-            catch { }
+            // 通知回调已解密的明文 payload：状态帧也认一下；其它（'r' 回复）放回队列留给等待者
+            if (frame[0] == (byte)'s') { Esp32LastStatus = Encoding.UTF8.GetString(frame, 1, frame.Length - 1); continue; }
+            Esp32Inbox.Add(frame);
+            return;
         }
     }
 
@@ -1279,15 +1342,21 @@ partial class MuseHelper
             if (!Esp32Inbox.TryTake(out frame, Math.Min(200, left))) continue;
             if (frame.Length > 0 && frame[0] == 0xE0)
                 throw new Exception("板子拒绝：" + Encoding.ASCII.GetString(frame, 1, frame.Length - 1));
-            if (frame.Length == 0 || frame[0] != 0x10) continue;
-            uint ctr;
-            byte[] p = OpenFrame(Esp32B2c, (byte)'B', frame, out ctr);
-            if (ctr != Esp32RxCtr + 1)
+            if (frame.Length == 0) continue;
+            byte[] p;
+            if (frame[0] == 0x10)
             {
-                Esp32DisconnectLocked();
-                throw new Exception("板子帧序号断了，已断开，请重新连接");
+                // 老路径：会话密钥就绪前到达的数据帧（通知回调没解密），按原逻辑解密并校验帧序号
+                uint ctr;
+                p = OpenFrame(Esp32B2c, (byte)'B', frame, out ctr);
+                if (ctr != Esp32RxCtr + 1)
+                {
+                    Esp32DisconnectLocked();
+                    throw new Exception("板子帧序号断了，已断开，请重新连接");
+                }
+                Esp32RxCtr = ctr;
             }
-            Esp32RxCtr = ctr;
+            else p = frame;  // 通知回调已解密、验过序号的明文 payload（'r' 回复等）
             if (p.Length == 0) continue;
             string text = Encoding.UTF8.GetString(p, 1, p.Length - 1);
             if (p[0] == (byte)'s') { Esp32LastStatus = text; continue; }
