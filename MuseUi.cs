@@ -156,17 +156,29 @@ partial class MuseHelper
         navMqtt.Width = 216;
         navMqtt.Location = new Point(16, 168);
         side.Controls.Add(navMqtt);
+        var navEsp32 = new NavItem();
+        navEsp32.Caption = "ESP32 板子";
+        navEsp32.Glyph = "\uE702";
+        navEsp32.Width = 216;
+        navEsp32.Location = new Point(16, 222);
+        side.Controls.Add(navEsp32);
+        var navAirPlay = new NavItem();
+        navAirPlay.Caption = "投屏";
+        navAirPlay.Glyph = "\uE7F4";
+        navAirPlay.Width = 216;
+        navAirPlay.Location = new Point(16, 276);
+        side.Controls.Add(navAirPlay);
         var navSettings = new NavItem();
         navSettings.Caption = "设置";
         navSettings.Glyph = "\uE713";
         navSettings.Width = 216;
-        navSettings.Location = new Point(16, 222);
+        navSettings.Location = new Point(16, 330);
         side.Controls.Add(navSettings);
         var navAbout = new NavItem();
         navAbout.Caption = "关于";
         navAbout.Glyph = "\uE946";
         navAbout.Width = 216;
-        navAbout.Location = new Point(16, 276);
+        navAbout.Location = new Point(16, 384);
         side.Controls.Add(navAbout);
 
         var sideVersionLabel = UiLabel("Muse小助手 v" + Version, UiTheme.SmallBold, Color.FromArgb(166, 176, 196), 24, ch - 62, true);
@@ -186,6 +198,18 @@ partial class MuseHelper
         pageMqtt.BackColor = UiTheme.Bg;
         pageMqtt.Visible = false;
         content.Controls.Add(pageMqtt);
+        var pageEsp32 = new Panel();
+        pageEsp32.Dock = DockStyle.Fill;
+        pageEsp32.AutoScroll = true;
+        pageEsp32.BackColor = UiTheme.Bg;
+        pageEsp32.Visible = false;
+        content.Controls.Add(pageEsp32);
+        var pageAirPlay = new Panel();
+        pageAirPlay.Dock = DockStyle.Fill;
+        pageAirPlay.AutoScroll = true;
+        pageAirPlay.BackColor = UiTheme.Bg;
+        pageAirPlay.Visible = false;
+        content.Controls.Add(pageAirPlay);
         var pageSettings = new Panel();
         pageSettings.Dock = DockStyle.Fill;
         pageSettings.AutoScroll = true;
@@ -203,17 +227,23 @@ partial class MuseHelper
         {
             pageStatus.Visible = index == 0;
             pageMqtt.Visible = index == 1;
-            pageSettings.Visible = index == 2;
-            pageAbout.Visible = index == 3;
+            pageEsp32.Visible = index == 2;
+            pageAirPlay.Visible = index == 3;
+            pageSettings.Visible = index == 4;
+            pageAbout.Visible = index == 5;
             navStatus.Selected = index == 0;
             navMqtt.Selected = index == 1;
-            navSettings.Selected = index == 2;
-            navAbout.Selected = index == 3;
+            navEsp32.Selected = index == 2;
+            navAirPlay.Selected = index == 3;
+            navSettings.Selected = index == 4;
+            navAbout.Selected = index == 5;
         };
         navStatus.Click += delegate { showPage(0); };
         navMqtt.Click += delegate { showPage(1); };
-        navSettings.Click += delegate { showPage(2); };
-        navAbout.Click += delegate { showPage(3); };
+        navEsp32.Click += delegate { showPage(2); };
+        navAirPlay.Click += delegate { showPage(3); };
+        navSettings.Click += delegate { showPage(4); };
+        navAbout.Click += delegate { showPage(5); };
 
         Action<Panel, string, string> addHeader = delegate(Panel page, string title, string subtitle)
         {
@@ -1148,9 +1178,169 @@ partial class MuseHelper
         pageAbout.Controls.Add(UiLabel("退出后将停止后台监听与 MQTT 连接。", UiTheme.Small, UiTheme.Muted, 184, 499, true));
         pageAbout.Controls.Add(UiLabel("关闭窗口不会退出，小助手会继续在系统托盘运行。", UiTheme.Small, UiTheme.Muted, 28, 542, true));
 
+
+        // ================= ESP32 页 =================
+        addHeader(pageEsp32, "ESP32 板子", "蓝牙直连板子，不经 esp32agent。配对前先点板子屏幕「配对」。");
+        var esp32Card = new CardPanel();
+        esp32Card.Location = new Point(28, 68);
+        esp32Card.Size = new Size(innerW, 220);
+        pageEsp32.Controls.Add(esp32Card);
+        esp32Card.Controls.Add(UiLabel("连接状态", UiTheme.Small, UiTheme.Muted, 22, 20, true));
+        var lblEsp32State = UiEllipsisLabel(Esp32StatusLine(), UiTheme.H2, UiTheme.Text, 22, 46, innerW - 44);
+        esp32Card.Controls.Add(lblEsp32State);
+        var lblEsp32Result = UiEllipsisLabel("", UiTheme.Body, UiTheme.SubText, 22, 92, innerW - 44);
+        esp32Card.Controls.Add(lblEsp32Result);
+
+        Action<string, Func<string>> esp32Run = delegate(string busy, Func<string> work)
+        {
+            lblEsp32Result.Text = busy;
+            var th = new Thread(new ThreadStart(delegate
+            {
+                string msg;
+                try { msg = work(); }
+                catch (Exception ex) { msg = "失败：" + ex.Message; }
+                try
+                {
+                    form.BeginInvoke(new Action(delegate
+                    {
+                        lblEsp32Result.Text = msg;
+                        lblEsp32State.Text = Esp32StatusLine();
+                    }));
+                }
+                catch { }
+            }));
+            th.IsBackground = true;
+            th.Start();
+        };
+
+        var esp32PairBtn = new ModernButton();
+        esp32PairBtn.Kind = ButtonKind.Primary;
+        esp32PairBtn.Text = "一键配对连接";
+        esp32PairBtn.Location = new Point(22, 140);
+        esp32PairBtn.Size = new Size(170, 42);
+        esp32PairBtn.Click += delegate
+        {
+            esp32Run("配对连接中…（板子配对窗要开着）", delegate { return Esp32PairAndConnect(); });
+        };
+        esp32Card.Controls.Add(esp32PairBtn);
+
+        var esp32ConnectBtn = new ModernButton();
+        esp32ConnectBtn.Kind = ButtonKind.Secondary;
+        esp32ConnectBtn.Text = "连接";
+        esp32ConnectBtn.Location = new Point(206, 140);
+        esp32ConnectBtn.Size = new Size(110, 42);
+        esp32ConnectBtn.Click += delegate
+        {
+            esp32Run("连接中…", delegate { return Esp32Connect(); });
+        };
+        esp32Card.Controls.Add(esp32ConnectBtn);
+
+        var esp32PingBtn = new ModernButton();
+        esp32PingBtn.Kind = ButtonKind.Secondary;
+        esp32PingBtn.Text = "测试 ping";
+        esp32PingBtn.Location = new Point(330, 140);
+        esp32PingBtn.Size = new Size(130, 42);
+        esp32PingBtn.Click += delegate
+        {
+            esp32Run("ping 中…", delegate { return "ping -> " + Esp32Command("ping"); });
+        };
+        esp32Card.Controls.Add(esp32PingBtn);
+
+        var esp32DiscBtn = new ModernButton();
+        esp32DiscBtn.Kind = ButtonKind.Secondary;
+        esp32DiscBtn.Text = "断开";
+        esp32DiscBtn.Location = new Point(474, 140);
+        esp32DiscBtn.Size = new Size(110, 42);
+        esp32DiscBtn.Click += delegate
+        {
+            Esp32Disconnect();
+            lblEsp32State.Text = Esp32StatusLine();
+            lblEsp32Result.Text = "已断开";
+        };
+        esp32Card.Controls.Add(esp32DiscBtn);
+
+        pageEsp32.Controls.Add(UiLabel(
+            "指令通道也能发：esp32 pair / connect / ping / home / move 200 0 / click，结果写 muse-helper-out.txt。",
+            UiTheme.Small, UiTheme.Muted, 28, 308, true));
+
+        // ================= 投屏页 =================
+        addHeader(pageAirPlay, "投屏", "手机 AirPlay 镜像到电脑。组件单独下载，小助手负责检测和启停。");
+        var airCard = new CardPanel();
+        airCard.Location = new Point(28, 68);
+        airCard.Size = new Size(innerW, 220);
+        pageAirPlay.Controls.Add(airCard);
+        airCard.Controls.Add(UiLabel("投屏状态", UiTheme.Small, UiTheme.Muted, 22, 20, true));
+        var lblAirState = UiEllipsisLabel(AirPlayStatusLine(), UiTheme.H2, UiTheme.Text, 22, 46, innerW - 44);
+        airCard.Controls.Add(lblAirState);
+        var lblAirResult = UiEllipsisLabel("", UiTheme.Body, UiTheme.SubText, 22, 92, innerW - 44);
+        airCard.Controls.Add(lblAirResult);
+
+        Action<string, Func<string>> airRun = delegate(string busy, Func<string> work)
+        {
+            lblAirResult.Text = busy;
+            var th = new Thread(new ThreadStart(delegate
+            {
+                string msg;
+                try { msg = work(); }
+                catch (Exception ex) { msg = "失败：" + ex.Message; }
+                try
+                {
+                    form.BeginInvoke(new Action(delegate
+                    {
+                        lblAirResult.Text = msg;
+                        lblAirState.Text = AirPlayStatusLine();
+                    }));
+                }
+                catch { }
+            }));
+            th.IsBackground = true;
+            th.Start();
+        };
+
+        var airStartBtn = new ModernButton();
+        airStartBtn.Kind = ButtonKind.Primary;
+        airStartBtn.Text = "启动投屏";
+        airStartBtn.Location = new Point(22, 140);
+        airStartBtn.Size = new Size(150, 42);
+        airStartBtn.Click += delegate { airRun("启动中…", delegate { return AirPlayStart(); }); };
+        airCard.Controls.Add(airStartBtn);
+
+        var airStopBtn = new ModernButton();
+        airStopBtn.Kind = ButtonKind.Secondary;
+        airStopBtn.Text = "停止";
+        airStopBtn.Location = new Point(186, 140);
+        airStopBtn.Size = new Size(110, 42);
+        airStopBtn.Click += delegate { airRun("停止中…", delegate { return AirPlayStop(); }); };
+        airCard.Controls.Add(airStopBtn);
+
+        var airDlBtn = new ModernButton();
+        airDlBtn.Kind = ButtonKind.Secondary;
+        airDlBtn.Text = "打开下载页";
+        airDlBtn.Location = new Point(310, 140);
+        airDlBtn.Size = new Size(150, 42);
+        airDlBtn.Click += delegate { AirPlayOpenDownload(); };
+        airCard.Controls.Add(airDlBtn);
+
+        var airFolderBtn = new ModernButton();
+        airFolderBtn.Kind = ButtonKind.Secondary;
+        airFolderBtn.Text = "打开组件目录";
+        airFolderBtn.Location = new Point(474, 140);
+        airFolderBtn.Size = new Size(160, 42);
+        airFolderBtn.Click += delegate { AirPlayOpenFolder(); };
+        airCard.Controls.Add(airFolderBtn);
+
+        var lblAirGuide = UiLabel(AirPlayGuideText(), UiTheme.Body, UiTheme.SubText, 28, 308, false);
+        lblAirGuide.Size = new Size(innerW, 150);
+        pageAirPlay.Controls.Add(lblAirGuide);
+        pageAirPlay.Controls.Add(UiLabel(
+            "指令通道也能发：airplay start / stop / status，结果写 muse-helper-out.txt。",
+            UiTheme.Small, UiTheme.Muted, 28, 470, true));
+
         // ================= 每秒刷新 =================
         refresh = delegate
         {
+            lblEsp32State.Text = Esp32StatusLine();
+            lblAirState.Text = AirPlayStatusLine();
             int queue = 0;
             try { queue = Directory.GetFiles(QueueDir, "*.cmd").Length; } catch { }
 

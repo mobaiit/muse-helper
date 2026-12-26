@@ -1,0 +1,572 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Numerics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Windows.Devices.Bluetooth;
+using Windows.Devices.Bluetooth.Advertisement;
+using Windows.Devices.Bluetooth.GenericAttributeProfile;
+using Windows.Security.Cryptography;
+
+// ESP32 板子蓝牙直连（不经 esp32agent CLI）：走板子固件自带的 CLI 协议
+// （esp32-iphone-controller/firmware/hid_bridge/cli_link.cpp + src/cli/cli_proto.c），
+// 与 Manina App / esp32agent 共存，板子最多记 4 个已配对电脑，小助手是其中一个。
+//   CLI 身份广播服务 ...0010，名字 "CLI ESP32 Agent XXXX"（随机静态地址，不做 BLE bond）
+//   cli_in ...0011 写 / cli_out ...0012 通知
+//   配对（板子配对窗开着时）：0x01|客户端 X25519 公钥|客户端 id -> 0x81|板子公钥|板子 id|MAC
+//   会话：0x02|客户端 id|客户端 nonce -> 0x82|板子 nonce|板子 id|MAC
+//   数据帧：type|ctr u32le|AES-128-GCM 密文|tag(12)，明文 'c'+"<id> <命令>"，回复 'r'+"<id> ok"
+// .NET Framework 没有 X25519 / AES-GCM，下面手写（BigInteger 蒙哥马利梯 + AES-ECB 拼 GCM）。
+partial class MuseHelper
+{
+    static readonly Guid Esp32Svc = new Guid("6e400001-a9e8-4b1b-9c39-6d6f8a3c0010");
+    static readonly Guid Esp32In = new Guid("6e400001-a9e8-4b1b-9c39-6d6f8a3c0011");
+    static readonly Guid Esp32Out = new Guid("6e400001-a9e8-4b1b-9c39-6d6f8a3c0012");
+    static string Esp32StateFile { get { return Path.Combine(AppDir, "esp32-ble-state.txt"); } }
+
+    static readonly object Esp32Lock = new object();
+    static BluetoothLEDevice Esp32Device = null;
+    static GattCharacteristic Esp32InChar = null;
+    static BlockingCollection<byte[]> Esp32Inbox = null;
+    static byte[] Esp32C2b = null, Esp32B2c = null;
+    static uint Esp32TxCtr = 0, Esp32RxCtr = 0;
+    static int Esp32NextId = 1;
+    static string Esp32BoardName = "";
+    static string Esp32LastStatus = "";
+    // 界面/托盘显示用：未连接 / 已连接 xxx / 连接失败：原因
+    static volatile string Esp32StateText = "未连接";
+
+    static string Esp32StatusLine()
+    {
+        return Esp32StateText + (Esp32BoardName.Length > 0 ? "（" + Esp32BoardName + "）" : "");
+    }
+
+    // ---------- 字节小工具 ----------
+    static string Hex(byte[] b)
+    {
+        var sb = new StringBuilder();
+        foreach (byte x in b) sb.Append(x.ToString("x2"));
+        return sb.ToString();
+    }
+    static byte[] Unhex(string s)
+    {
+        var b = new byte[s.Length / 2];
+        for (int i = 0; i < b.Length; i++) b[i] = Convert.ToByte(s.Substring(i * 2, 2), 16);
+        return b;
+    }
+    static byte[] Concat(params byte[][] parts)
+    {
+        int n = 0; foreach (var p in parts) n += p.Length;
+        var r = new byte[n]; int o = 0;
+        foreach (var p in parts) { Buffer.BlockCopy(p, 0, r, o, p.Length); o += p.Length; }
+        return r;
+    }
+    static byte[] RandomBytes(int n)
+    {
+        var b = new byte[n];
+        using (var rng = new RNGCryptoServiceProvider()) rng.GetBytes(b);
+        return b;
+    }
+
+    // ---------- 加密（与 cli_proto.c 对齐） ----------
+    static byte[] HmacSha256(byte[] key, byte[] data)
+    {
+        using (var h = new HMACSHA256(key)) return h.ComputeHash(data);
+    }
+    static byte[] Hkdf(byte[] salt, byte[] ikm, byte[] info, int len)
+    {
+        byte[] prk = HmacSha256(salt, ikm);
+        var outb = new List<byte>();
+        byte[] t = new byte[0];
+        for (int i = 1; outb.Count < len; i++)
+        {
+            t = HmacSha256(prk, Concat(t, info, new byte[] { (byte)i }));
+            outb.AddRange(t);
+        }
+        return outb.GetRange(0, len).ToArray();
+    }
+    static byte[] CliMac(byte[] key, string label, params byte[][] parts)
+    {
+        var all = new List<byte>(Encoding.ASCII.GetBytes(label));
+        foreach (var p in parts) all.AddRange(p);
+        byte[] full = HmacSha256(key, all.ToArray());
+        var r = new byte[16]; Buffer.BlockCopy(full, 0, r, 0, 16);
+        return r;
+    }
+    static bool MacEq(byte[] a, byte[] b)
+    {
+        if (a.Length != b.Length) return false;
+        int d = 0; for (int i = 0; i < a.Length; i++) d |= a[i] ^ b[i];
+        return d == 0;
+    }
+
+    // X25519（RFC 7748 蒙哥马利梯，BigInteger 实现）
+    static byte[] X25519(byte[] scalar, byte[] u)
+    {
+        byte[] k = (byte[])scalar.Clone();
+        k[0] &= 248; k[31] = (byte)((k[31] & 127) | 64);
+        byte[] uu = (byte[])u.Clone();
+        uu[31] &= 127;
+        BigInteger p = (BigInteger.One << 255) - 19;
+        BigInteger x1 = LeToBig(uu);
+        BigInteger x2 = BigInteger.One, z2 = BigInteger.Zero, x3 = x1, z3 = BigInteger.One;
+        BigInteger a24 = 121665;
+        int swap = 0;
+        for (int t = 254; t >= 0; t--)
+        {
+            int bit = (k[t >> 3] >> (t & 7)) & 1;
+            swap ^= bit;
+            if (swap == 1) { Swap(ref x2, ref x3); Swap(ref z2, ref z3); }
+            swap = bit;
+            BigInteger a = Mod(x2 + z2, p), aa = Mod(a * a, p);
+            BigInteger b = Mod(x2 - z2, p), bb = Mod(b * b, p);
+            BigInteger e = Mod(aa - bb, p);
+            BigInteger c = Mod(x3 + z3, p), d = Mod(x3 - z3, p);
+            BigInteger da = Mod(d * a, p), cb = Mod(c * b, p);
+            x3 = Mod((da + cb) * (da + cb), p);
+            z3 = Mod(x1 * Mod((da - cb) * (da - cb), p), p);
+            x2 = Mod(aa * bb, p);
+            z2 = Mod(e * Mod(aa + a24 * e, p), p);
+        }
+        if (swap == 1) { Swap(ref x2, ref x3); Swap(ref z2, ref z3); }
+        BigInteger result = Mod(x2 * BigInteger.ModPow(z2, p - 2, p), p);
+        return BigToLe(result, 32);
+    }
+    static void Swap(ref BigInteger a, ref BigInteger b) { BigInteger t = a; a = b; b = t; }
+    static BigInteger Mod(BigInteger v, BigInteger p)
+    {
+        BigInteger r = v % p;
+        return r.Sign < 0 ? r + p : r;
+    }
+    static BigInteger LeToBig(byte[] le)
+    {
+        var be = new byte[le.Length + 1];
+        for (int i = 0; i < le.Length; i++) be[le.Length - 1 - i] = le[i];
+        return new BigInteger(be);
+    }
+    static byte[] BigToLe(BigInteger v, int len)
+    {
+        byte[] be = v.ToByteArray(); // 小端，带符号位
+        var r = new byte[len];
+        Buffer.BlockCopy(be, 0, r, 0, Math.Min(be.Length, len));
+        return r;
+    }
+
+    // AES-128-GCM（tag 截 12 字节，与固件一致）
+    static byte[] AesBlock(byte[] key, byte[] block)
+    {
+        using (var aes = new AesCryptoServiceProvider())
+        {
+            aes.Key = key; aes.Mode = CipherMode.ECB; aes.Padding = PaddingMode.None;
+            using (var enc = aes.CreateEncryptor()) return enc.TransformFinalBlock(block, 0, 16);
+        }
+    }
+    static byte[] GHash(byte[] h, byte[] aad, byte[] ct)
+    {
+        byte[] y = new byte[16];
+        Action<byte[]> absorb = delegate(byte[] data)
+        {
+            for (int off = 0; off < data.Length; off += 16)
+            {
+                for (int i = 0; i < 16; i++)
+                    y[i] ^= (off + i < data.Length) ? data[off + i] : (byte)0;
+                y = GfMul(y, h);
+            }
+        };
+        absorb(aad); absorb(ct);
+        var lens = new byte[16];
+        WriteBe64(lens, 0, (ulong)aad.Length * 8);
+        WriteBe64(lens, 8, (ulong)ct.Length * 8);
+        for (int i = 0; i < 16; i++) y[i] ^= lens[i];
+        return GfMul(y, h);
+    }
+    static void WriteBe64(byte[] b, int off, ulong v)
+    {
+        for (int i = 0; i < 8; i++) b[off + i] = (byte)(v >> (56 - 8 * i));
+    }
+    static byte[] GfMul(byte[] x, byte[] y)
+    {
+        // GF(2^128)，GCM 约定：位序反射，多项式 x^128+x^7+x^2+x+1
+        var z = new byte[16];
+        var v = (byte[])y.Clone();
+        for (int i = 0; i < 128; i++)
+        {
+            if (((x[i >> 3] >> (7 - (i & 7))) & 1) == 1)
+                for (int j = 0; j < 16; j++) z[j] ^= v[j];
+            bool lsb = (v[15] & 1) == 1;
+            for (int j = 15; j > 0; j--) v[j] = (byte)((v[j] >> 1) | ((v[j - 1] & 1) << 7));
+            v[0] >>= 1;
+            if (lsb) v[0] ^= 0xe1;
+        }
+        return z;
+    }
+    static byte[] GcmCrypt(byte[] key, byte[] nonce, byte[] data)
+    {
+        var outb = new byte[data.Length];
+        var ctr = new byte[16];
+        Buffer.BlockCopy(nonce, 0, ctr, 0, 12);
+        for (int off = 0, block = 2; off < data.Length; off += 16, block++)
+        {
+            ctr[12] = (byte)(block >> 24); ctr[13] = (byte)(block >> 16);
+            ctr[14] = (byte)(block >> 8); ctr[15] = (byte)block;
+            byte[] ks = AesBlock(key, ctr);
+            for (int i = 0; i < 16 && off + i < data.Length; i++) outb[off + i] = (byte)(data[off + i] ^ ks[i]);
+        }
+        return outb;
+    }
+    static byte[] FrameNonce(byte stream, uint ctr)
+    {
+        var n = new byte[12];
+        n[0] = stream;
+        n[8] = (byte)ctr; n[9] = (byte)(ctr >> 8); n[10] = (byte)(ctr >> 16); n[11] = (byte)(ctr >> 24);
+        return n;
+    }
+    static byte[] Seal(byte[] key, byte type, byte stream, uint ctr, byte[] plain)
+    {
+        var hdr = new byte[] { type, (byte)ctr, (byte)(ctr >> 8), (byte)(ctr >> 16), (byte)(ctr >> 24) };
+        byte[] nonce = FrameNonce(stream, ctr);
+        byte[] ct = GcmCrypt(key, nonce, plain);
+        byte[] h = AesBlock(key, new byte[16]);
+        byte[] s = GHash(h, hdr, ct);
+        var j0 = new byte[16]; Buffer.BlockCopy(nonce, 0, j0, 0, 12); j0[15] = 1;
+        byte[] ej0 = AesBlock(key, j0);
+        var tag = new byte[12];
+        for (int i = 0; i < 12; i++) tag[i] = (byte)(s[i] ^ ej0[i]);
+        return Concat(hdr, ct, tag);
+    }
+    static byte[] OpenFrame(byte[] key, byte stream, byte[] frame, out uint ctr)
+    {
+        if (frame.Length < 17) throw new Exception("帧太短");
+        ctr = (uint)(frame[1] | (frame[2] << 8) | (frame[3] << 16) | (frame[4] << 24));
+        var hdr = new byte[5]; Buffer.BlockCopy(frame, 0, hdr, 0, 5);
+        int ctLen = frame.Length - 17;
+        var ct = new byte[ctLen]; Buffer.BlockCopy(frame, 5, ct, 0, ctLen);
+        var tag = new byte[12]; Buffer.BlockCopy(frame, 5 + ctLen, tag, 0, 12);
+        byte[] nonce = FrameNonce(stream, ctr);
+        byte[] h = AesBlock(key, new byte[16]);
+        byte[] s = GHash(h, hdr, ct);
+        var j0 = new byte[16]; Buffer.BlockCopy(nonce, 0, j0, 0, 12); j0[15] = 1;
+        byte[] ej0 = AesBlock(key, j0);
+        for (int i = 0; i < 12; i++)
+            if (tag[i] != (byte)(s[i] ^ ej0[i])) throw new Exception("帧校验失败");
+        return GcmCrypt(key, nonce, ct);
+    }
+
+    // 纯逻辑自测：X25519 RFC7748 向量 + 配对/会话/密封帧往返（模拟板子一侧）
+    static bool Esp32CryptoSelfTest()
+    {
+        try
+        {
+            byte[] scalar = Unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+            byte[] basePoint = new byte[32]; basePoint[0] = 9;
+            // RFC7748 Alice 私钥 -> 公钥
+            if (Hex(X25519(scalar, basePoint)) !=
+                "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a") return false;
+            // 配对/会话/密封帧往返：两边同算一把钥匙，帧能开、篡改被拒
+            byte[] cPriv = RandomBytes(32), bPriv = RandomBytes(32);
+            byte[] cPub = X25519(cPriv, basePoint), bPub = X25519(bPriv, basePoint);
+            byte[] k1 = Hkdf(Encoding.ASCII.GetBytes("esp32agent-pair-v1"),
+                             X25519(cPriv, bPub), Concat(cPub, bPub), 32);
+            byte[] k2 = Hkdf(Encoding.ASCII.GetBytes("esp32agent-pair-v1"),
+                             X25519(bPriv, cPub), Concat(cPub, bPub), 32);
+            if (!MacEq(k1, k2)) return false;
+            byte[] okm = Hkdf(Concat(new byte[16], new byte[16]), k1,
+                              Encoding.ASCII.GetBytes("esp32agent-session-v1"), 32);
+            var c2b = new byte[16]; Buffer.BlockCopy(okm, 0, c2b, 0, 16);
+            byte[] frame = Seal(c2b, 0x10, (byte)'C', 1,
+                                Concat(new byte[] { (byte)'c' }, Encoding.ASCII.GetBytes("1 ping")));
+            uint ctr;
+            byte[] plain = OpenFrame(c2b, (byte)'C', frame, out ctr);
+            if (ctr != 1 || Encoding.ASCII.GetString(plain) != "c1 ping") return false;
+            frame[6] ^= 1;
+            try { OpenFrame(c2b, (byte)'C', frame, out ctr); return false; }
+            catch { }
+            return true;
+        }
+        catch { return false; }
+    }
+
+    // ---------- 配对状态存取（AppDir，含共享密钥，别外发） ----------
+    static Dictionary<string, string> Esp32LoadState()
+    {
+        var d = new Dictionary<string, string>();
+        try
+        {
+            foreach (string line in File.ReadAllLines(Esp32StateFile))
+            {
+                int eq = line.IndexOf('=');
+                if (eq > 0) d[line.Substring(0, eq)] = line.Substring(eq + 1).Trim();
+            }
+        }
+        catch { }
+        return d;
+    }
+    static void Esp32SaveState(Dictionary<string, string> d)
+    {
+        var sb = new StringBuilder();
+        foreach (var kv in d) sb.Append(kv.Key).Append('=').Append(kv.Value).Append("\r\n");
+        File.WriteAllText(Esp32StateFile, sb.ToString());
+    }
+
+    // ---------- 蓝牙连接 ----------
+    static ulong Esp32Scan(int timeoutMs, out string name)
+    {
+        name = "";
+        ulong found = 0; short bestRssi = short.MinValue; string foundName = "";
+        var watcher = new BluetoothLEAdvertisementWatcher();
+        watcher.ScanningMode = BluetoothLEScanningMode.Active;
+        watcher.AdvertisementFilter.Advertisement.ServiceUuids.Add(Esp32Svc);
+        var done = new ManualResetEvent(false);
+        watcher.Received += delegate(BluetoothLEAdvertisementWatcher w, BluetoothLEAdvertisementReceivedEventArgs e)
+        {
+            if (e.RawSignalStrengthInDBm >= bestRssi)
+            {
+                bestRssi = e.RawSignalStrengthInDBm;
+                found = e.BluetoothAddress;
+                foundName = e.Advertisement.LocalName ?? "";
+            }
+            // CLI 身份每秒只广播约 250ms，收到一次就够，稍等收集更强信号
+            done.Set();
+        };
+        watcher.Start();
+        try
+        {
+            if (done.WaitOne(timeoutMs)) Thread.Sleep(600);
+        }
+        finally { try { watcher.Stop(); } catch { } }
+        name = foundName;
+        return found;
+    }
+
+    static void Esp32DisconnectLocked()
+    {
+        try { if (Esp32Device != null) Esp32Device.Dispose(); } catch { }
+        Esp32Device = null; Esp32InChar = null; Esp32Inbox = null;
+        Esp32C2b = Esp32B2c = null;
+        Esp32StateText = "未连接";
+    }
+
+    static void Esp32ConnectLocked()
+    {
+        if (Esp32Device != null && Esp32C2b != null) return;
+        Esp32DisconnectLocked();
+        string name;
+        ulong addr = Esp32Scan(12000, out name);
+        if (addr == 0) throw new Exception("没扫到板子（确认板子通电、电脑蓝牙开着）");
+        Esp32BoardName = name;
+        var dev = BluetoothLEDevice.FromBluetoothAddressAsync(addr).AsTask().Result;
+        if (dev == null) throw new Exception("蓝牙连接失败");
+        var svcRes = dev.GetGattServicesForUuidAsync(Esp32Svc, BluetoothCacheMode.Uncached).AsTask().Result;
+        if (svcRes.Status != GattCommunicationStatus.Success || svcRes.Services.Count == 0)
+            throw new Exception("板子没有 CLI 服务（" + svcRes.Status + "）");
+        var svc = svcRes.Services[0];
+        var inRes = svc.GetCharacteristicsForUuidAsync(Esp32In, BluetoothCacheMode.Uncached).AsTask().Result;
+        var outRes = svc.GetCharacteristicsForUuidAsync(Esp32Out, BluetoothCacheMode.Uncached).AsTask().Result;
+        if (inRes.Characteristics.Count == 0 || outRes.Characteristics.Count == 0)
+            throw new Exception("板子 CLI 特征不全");
+        Esp32Inbox = new BlockingCollection<byte[]>();
+        var outChar = outRes.Characteristics[0];
+        outChar.ValueChanged += delegate(GattCharacteristic s, GattValueChangedEventArgs e)
+        {
+            byte[] b;
+            CryptographicBuffer.CopyToByteArray(e.CharacteristicValue, out b);
+            try { Esp32Inbox.Add(b); } catch { }
+        };
+        var cccd = outChar.WriteClientCharacteristicConfigurationDescriptorAsync(
+            GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask().Result;
+        if (cccd != GattCommunicationStatus.Success)
+            throw new Exception("订阅板子通知失败（" + cccd + "）");
+        Esp32Device = dev;
+        Esp32InChar = inRes.Characteristics[0];
+    }
+
+    static void Esp32WriteLocked(byte[] frame)
+    {
+        var st = Esp32InChar.WriteValueAsync(
+            CryptographicBuffer.CreateFromByteArray(frame),
+            GattWriteOption.WriteWithResponse).AsTask().Result;
+        if (st != GattCommunicationStatus.Success)
+            throw new Exception("蓝牙写入失败（" + st + "）");
+    }
+
+    static byte[] Esp32WaitPlainLocked(byte wantType, int timeoutMs)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (true)
+        {
+            int left = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
+            if (left <= 0) throw new Exception("等板子回复超时");
+            byte[] frame;
+            if (!Esp32Inbox.TryTake(out frame, left)) throw new Exception("等板子回复超时");
+            if (frame.Length > 0 && frame[0] == 0xE0)
+                throw new Exception("板子拒绝：" + Encoding.ASCII.GetString(frame, 1, frame.Length - 1));
+            if (frame.Length > 0 && frame[0] == wantType)
+            {
+                var body = new byte[frame.Length - 1];
+                Buffer.BlockCopy(frame, 1, body, 0, body.Length);
+                return body;
+            }
+        }
+    }
+
+    static void Esp32PairLocked()
+    {
+        var state = Esp32LoadState();
+        byte[] cid = state.ContainsKey("client_id") ? Unhex(state["client_id"]) : RandomBytes(16);
+        byte[] priv = RandomBytes(32);
+        var basePoint = new byte[32]; basePoint[0] = 9;
+        byte[] cPub = X25519(priv, basePoint);
+        Esp32WriteLocked(Concat(new byte[] { 0x01 }, cPub, cid));
+        byte[] body = Esp32WaitPlainLocked(0x81, 10000);
+        if (body.Length != 54) throw new Exception("配对回复长度不对");
+        var bPub = new byte[32]; Buffer.BlockCopy(body, 0, bPub, 0, 32);
+        var boardId = new byte[6]; Buffer.BlockCopy(body, 32, boardId, 0, 6);
+        var mac = new byte[16]; Buffer.BlockCopy(body, 38, mac, 0, 16);
+        byte[] shared = X25519(priv, bPub);
+        byte[] key = Hkdf(Encoding.ASCII.GetBytes("esp32agent-pair-v1"), shared,
+                           Concat(cPub, bPub), 32);
+        if (!MacEq(mac, CliMac(key, "paired", cid))) throw new Exception("配对校验失败");
+        state["client_id"] = Hex(cid);
+        state["key"] = Hex(key);
+        state["board_id"] = Hex(boardId);
+        Esp32SaveState(state);
+    }
+
+    static void Esp32HelloLocked()
+    {
+        var state = Esp32LoadState();
+        if (!state.ContainsKey("client_id") || !state.ContainsKey("key"))
+            throw new Exception("还没配对：先点板子屏幕「配对」，再点一键配对连接");
+        byte[] cid = Unhex(state["client_id"]);
+        byte[] key = Unhex(state["key"]);
+        byte[] cNonce = RandomBytes(16);
+        Esp32WriteLocked(Concat(new byte[] { 0x02 }, cid, cNonce));
+        byte[] body = Esp32WaitPlainLocked(0x82, 10000);
+        if (body.Length != 38) throw new Exception("会话回复长度不对");
+        var bNonce = new byte[16]; Buffer.BlockCopy(body, 0, bNonce, 0, 16);
+        var mac = new byte[16]; Buffer.BlockCopy(body, 22, mac, 0, 16);
+        if (!MacEq(mac, CliMac(key, "hello", cNonce, bNonce))) throw new Exception("会话校验失败");
+        byte[] okm = Hkdf(Concat(cNonce, bNonce), key,
+                          Encoding.ASCII.GetBytes("esp32agent-session-v1"), 32);
+        Esp32C2b = new byte[16]; Buffer.BlockCopy(okm, 0, Esp32C2b, 0, 16);
+        Esp32B2c = new byte[16]; Buffer.BlockCopy(okm, 16, Esp32B2c, 0, 16);
+        Esp32TxCtr = 0; Esp32RxCtr = 0;
+        Esp32StateText = "已连接";
+    }
+
+    // 一键配对连接：扫板子 -> 配对（需板子配对窗开着）-> 建会话 -> ping 验证
+    static string Esp32PairAndConnect()
+    {
+        lock (Esp32Lock)
+        {
+            try
+            {
+                Esp32StateText = "连接中";
+                Esp32ConnectLocked();
+                Esp32PairLocked();
+                Esp32HelloLocked();
+                string reply = Esp32CmdLocked("ping", 10000);
+                Esp32StateText = "已连接";
+                return "配对连接成功（ping -> " + reply + "）";
+            }
+            catch (Exception ex)
+            {
+                Esp32DisconnectLocked();
+                Esp32StateText = "连接失败：" + ex.Message;
+                throw;
+            }
+        }
+    }
+
+    // 用已保存的配对直接连接
+    static string Esp32Connect()
+    {
+        lock (Esp32Lock)
+        {
+            try
+            {
+                if (Esp32Device != null && Esp32C2b != null) return "已连接";
+                Esp32StateText = "连接中";
+                Esp32ConnectLocked();
+                Esp32HelloLocked();
+                string reply = Esp32CmdLocked("ping", 10000);
+                Esp32StateText = "已连接";
+                return "连接成功（ping -> " + reply + "）";
+            }
+            catch (Exception ex)
+            {
+                Esp32DisconnectLocked();
+                Esp32StateText = "连接失败：" + ex.Message;
+                throw;
+            }
+        }
+    }
+
+    static string Esp32CmdLocked(string command, int timeoutMs)
+    {
+        if (Esp32C2b == null) throw new Exception("板子未连接");
+        int id = Esp32NextId++;
+        Esp32TxCtr++;
+        byte[] plain = Concat(new byte[] { (byte)'c' },
+                              Encoding.UTF8.GetBytes(id + " " + command));
+        Esp32WriteLocked(Seal(Esp32C2b, 0x10, (byte)'C', Esp32TxCtr, plain));
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (true)
+        {
+            int left = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
+            if (left <= 0) throw new Exception("等板子回复超时：" + command);
+            byte[] frame;
+            if (!Esp32Inbox.TryTake(out frame, left))
+                throw new Exception("等板子回复超时：" + command);
+            if (frame.Length > 0 && frame[0] == 0xE0)
+                throw new Exception("板子拒绝：" + Encoding.ASCII.GetString(frame, 1, frame.Length - 1));
+            if (frame.Length == 0 || frame[0] != 0x10) continue;
+            uint ctr;
+            byte[] p = OpenFrame(Esp32B2c, (byte)'B', frame, out ctr);
+            if (ctr != Esp32RxCtr + 1)
+            {
+                Esp32DisconnectLocked();
+                throw new Exception("板子帧序号断了，已断开，请重新连接");
+            }
+            Esp32RxCtr = ctr;
+            if (p.Length == 0) continue;
+            string text = Encoding.UTF8.GetString(p, 1, p.Length - 1);
+            if (p[0] == (byte)'s') { Esp32LastStatus = text; continue; }
+            if (p[0] == (byte)'r')
+            {
+                int sp = text.IndexOf(' ');
+                int rid = sp > 0 ? int.Parse(text.Substring(0, sp)) : -1;
+                if (rid == id) return sp > 0 ? text.Substring(sp + 1) : "";
+            }
+        }
+    }
+
+    // 指令通道入口：esp32 <命令>，没连上先自动用已保存配对连接
+    static string Esp32Command(string command)
+    {
+        lock (Esp32Lock)
+        {
+            if (Esp32C2b == null)
+            {
+                Esp32StateText = "连接中";
+                Esp32ConnectLocked();
+                Esp32HelloLocked();
+            }
+            try { return Esp32CmdLocked(command, 20000); }
+            catch
+            {
+                Esp32DisconnectLocked();
+                throw;
+            }
+        }
+    }
+
+    static void Esp32Disconnect()
+    {
+        lock (Esp32Lock) Esp32DisconnectLocked();
+    }
+}
