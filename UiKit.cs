@@ -78,21 +78,35 @@ internal static class UiTheme
     public static readonly Color LogBg = Color.FromArgb(20, 23, 31);
     public static readonly Color LogText = Color.FromArgb(200, 208, 222);
 
-    public static readonly Font H1 = new Font("Microsoft YaHei UI", 19f, FontStyle.Bold);
-    public static readonly Font H2 = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
-    public static readonly Font H3 = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold);
-    public static readonly Font Body = new Font("Microsoft YaHei UI", 9.75f);
-    public static readonly Font BodyBold = new Font("Microsoft YaHei UI", 9.75f, FontStyle.Bold);
-    public static readonly Font Small = new Font("Microsoft YaHei UI", 8.75f);
-    public static readonly Font SmallBold = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
-    public static readonly Font Brand = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
-    public static readonly Font BrandSub = new Font("Microsoft YaHei UI", 8.25f);
-    public static readonly Font Nav = new Font("Microsoft YaHei UI", 9.75f);
-    public static readonly Font NavBold = new Font("Microsoft YaHei UI", 9.75f, FontStyle.Bold);
-    public static readonly Font Icon = new Font("Segoe MDL2 Assets", 11.5f);
-    public static readonly Font IconSmall = new Font("Segoe MDL2 Assets", 9f);
+    // ===== 统一字阶（设计坐标字号，双界面缩放按比例换算）=====
+    // 页面标题 19 / 展示标题 17 / 卡片标题 13 / 小节标题 12 /
+    // 字段标签·按钮·状态 pill 11 加粗 / 正文·说明 10.5 / 次要说明 10 /
+    // 输入框·下拉 11 / 导航 11 / 列表行 10.5 / 托盘菜单 10.5。
+    // 正文类不低于 10pt；日志特例小窗口 12 / 全屏 10.5（LogConsole）。
+    // 各页只引用这里的分类常量，不再散写字号。
+    public static readonly Font H1 = new Font("Microsoft YaHei UI", 19f, FontStyle.Bold);        // 页面标题
+    public static readonly Font DisplayFont = new Font("Microsoft YaHei UI", 17f, FontStyle.Bold); // 关于页名称
+    public static readonly Font H2 = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);        // 卡片标题/状态大字
+    public static readonly Font H3 = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold);        // 小节标题/指标值
+    public static readonly Font LabelFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold); // 字段标签
+    public static readonly Font ButtonFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold); // 按钮
+    public static readonly Font TagFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold);   // 状态 pill
+    public static readonly Font Body = new Font("Microsoft YaHei UI", 10.5f);                    // 正文/说明
+    public static readonly Font BodyBold = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold);  // 正文强调
+    public static readonly Font Small = new Font("Microsoft YaHei UI", 10f);                     // 次要说明
+    public static readonly Font SmallBold = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold); // 次要加粗/指标名
+    public static readonly Font InputFont = new Font("Microsoft YaHei UI", 11f);                 // 输入框/下拉
+    public static readonly Font ListFont = Body;                                                 // 列表行
+    public static readonly Font DescFont = Body;                                                 // 字段说明
+    public static readonly Font MenuFont = Body;                                                 // 托盘菜单
+    public static readonly Font Brand = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);     // 侧栏品牌
+    public static readonly Font BrandSub = new Font("Microsoft YaHei UI", 10f);                   // 侧栏副标题
+    public static readonly Font Nav = new Font("Microsoft YaHei UI", 11f);                       // 左侧导航
+    public static readonly Font NavBold = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold);    // 导航选中
+    public static readonly Font Icon = new Font("Segoe MDL2 Assets", 12f);
+    public static readonly Font IconSmall = new Font("Segoe MDL2 Assets", 10.5f);
     public static readonly Font IconLarge = new Font("Segoe MDL2 Assets", 15f);
-    public static readonly Font Mono = new Font("Consolas", 9.25f);
+    public static readonly Font Mono = new Font("Consolas", 10.5f);                              // 日志初始（两档覆盖）
 }
 
 internal static class UiDraw
@@ -199,6 +213,7 @@ internal class NavItem : Control
         BackColor = Color.Transparent;
         Cursor = Cursors.Hand;
         TabStop = true;
+        Font = UiTheme.Nav;
         Size = new Size(188, 46);
     }
 
@@ -227,8 +242,11 @@ internal class NavItem : Control
         if (!string.IsNullOrEmpty(Glyph))
             TextRenderer.DrawText(g, Glyph, UiTheme.Icon,
                 new Rectangle(16, 0, 28, Height), gg, flags);
-        TextRenderer.DrawText(g, Caption, selected ? UiTheme.NavBold : UiTheme.Nav,
-            new Rectangle(48, 0, Width - 58, Height), fg, flags);
+        // 用控件自身 Font（applyLayout 已按双界面缩放），选中只切加粗不改字号
+        using (Font nf = new Font(Font.FontFamily, Font.Size,
+                   selected ? FontStyle.Bold : FontStyle.Regular))
+            TextRenderer.DrawText(g, Caption, nf,
+                new Rectangle(48, 0, Width - 58, Height), fg, flags);
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -256,7 +274,7 @@ internal class ModernButton : Control
         BackColor = Color.Transparent;
         Cursor = Cursors.Hand;
         TabStop = true;
-        Font = UiTheme.BodyBold;
+        Font = UiTheme.ButtonFont;
         Size = new Size(140, 42);
     }
 
@@ -307,14 +325,15 @@ internal class ModernButton : Control
             UiDraw.DrawRound(g, Color.FromArgb(120, 100, 116, 140), new RectangleF(2.5f, 2.5f, Width - 5f, Height - 5f), 8f, 1f);
 
         TextFormatFlags mf = TextFormatFlags.NoPadding;
-        Size ts = string.IsNullOrEmpty(Text) ? Size.Empty : TextRenderer.MeasureText(Text, UiTheme.BodyBold, new Size(int.MaxValue, int.MaxValue), mf);
+        // 用控件自身 Font（applyLayout 已按双界面缩放），与按钮盒子同比例
+        Size ts = string.IsNullOrEmpty(Text) ? Size.Empty : TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), mf);
         Size gs = string.IsNullOrEmpty(Glyph) ? Size.Empty : TextRenderer.MeasureText(Glyph, UiTheme.Icon, new Size(int.MaxValue, int.MaxValue), mf);
         int gap = (gs.Width > 0 && ts.Width > 0) ? 8 : 0;
         int total = gs.Width + gap + ts.Width;
         int x = Math.Max(14, (Width - total) / 2); // 图标字形左轴承可能为负，留足左边距防裁切
         int cy = Height / 2;
         if (gs.Width > 0) TextRenderer.DrawText(g, Glyph, UiTheme.Icon, new Point(x, cy - gs.Height / 2), glyphColor, mf);
-        if (ts.Width > 0) TextRenderer.DrawText(g, Text, UiTheme.BodyBold, new Point(x + gs.Width + gap, cy - ts.Height / 2), fore, mf);
+        if (ts.Width > 0) TextRenderer.DrawText(g, Text, Font, new Point(x + gs.Width + gap, cy - ts.Height / 2), fore, mf);
     }
 }
 
@@ -322,6 +341,9 @@ internal class ModernButton : Control
 internal class TagLabel : Control
 {
     public bool ShowDot = true;
+    // 双界面缩放倍率：Set 按缩放后宽度定尺寸，避免每秒刷新把标签
+    // 重置回设计宽度、与 applyLayout 的缩放位置不一致造成跳动。
+    public double LayoutScale = 1.0;
     public Color DotColor = Color.Empty;
     private Color backColor = UiTheme.SuccessSoft;
     private Color foreColor = Color.FromArgb(22, 130, 84);
@@ -334,17 +356,21 @@ internal class TagLabel : Control
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
                  ControlStyles.SupportsTransparentBackColor, true);
         BackColor = Color.Transparent;
-        Font = UiTheme.SmallBold;
-        Height = 26;
+        Font = UiTheme.TagFont;
+        Height = 34;
         TabStop = false;
     }
 
     public void Set(string text, Color back, Color fore)
     {
-        Caption = text ?? "";
+        string cap = text ?? "";
+        Size sz = TextRenderer.MeasureText(cap, UiTheme.TagFont, new Size(int.MaxValue, int.MaxValue), MF);
+        int w = (int)Math.Round((16 + (ShowDot ? 13 : 0) + sz.Width + 16) * LayoutScale);
+        // 无变化不重设尺寸/不重绘：每秒刷新调用时保持静止
+        if (cap == Caption && back == backColor && fore == foreColor && w == Width) return;
+        Caption = cap;
         backColor = back; foreColor = fore;
-        Size sz = TextRenderer.MeasureText(Caption, UiTheme.SmallBold, new Size(int.MaxValue, int.MaxValue), MF);
-        Width = 14 + (ShowDot ? 12 : 0) + sz.Width + 14;
+        if (w != Width) Width = w;
         Invalidate();
     }
 
@@ -353,14 +379,18 @@ internal class TagLabel : Control
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         UiDraw.FillRound(g, backColor, new RectangleF(0, 0, Width, Height), Height / 2f);
-        int x = 12;
+        // 圆点/文字偏移与字号随双界面缩放（Font 由 applyLayout 缩放），
+        // 与 Set 算出的缩放宽度配套，胶囊内边距两态一致。
+        float s = (float)LayoutScale;
+        int x = (int)Math.Round(16 * s);
         if (ShowDot)
         {
             using (SolidBrush b = new SolidBrush(DotColor.IsEmpty ? foreColor : DotColor))
-                g.FillEllipse(b, 12f, Height / 2f - 3f, 6f, 6f);
-            x = 24;
+                g.FillEllipse(b, 15f * s, Height / 2f - 3.5f * s, 7f * s, 7f * s);
+            x = (int)Math.Round(29 * s);
         }
-        TextRenderer.DrawText(g, Caption, UiTheme.SmallBold, new Point(x, (Height - TextRenderer.MeasureText(Caption, UiTheme.SmallBold, new Size(int.MaxValue, int.MaxValue), MF).Height) / 2), foreColor, MF);
+        Font f = Font ?? UiTheme.TagFont;
+        TextRenderer.DrawText(g, Caption, f, new Point(x, (Height - TextRenderer.MeasureText(Caption, f, new Size(int.MaxValue, int.MaxValue), MF).Height) / 2), foreColor, MF);
     }
 }
 
@@ -414,7 +444,7 @@ internal class InputBox : Control
         box.BorderStyle = BorderStyle.None;
         box.BackColor = Color.White;
         box.ForeColor = UiTheme.Text;
-        box.Font = UiTheme.Body;
+        box.Font = UiTheme.InputFont;
         box.TabStop = true;
         box.Enter += delegate { Invalidate(); };
         box.Leave += delegate { Invalidate(); };
@@ -601,6 +631,17 @@ internal class LogConsole : Panel
         return UiTheme.LogText;
     }
 
+    // 日志字号随窗口宽度变：窗口越小字越大、行数越少，保证看得清。
+    // 由界面按档位调用（<900:12pt / 900-1200:11pt / >1200:10pt）。
+    public void SetFontSize(float size)
+    {
+        if (Math.Abs(rtb.Font.Size - size) < 0.01f) return;
+        rtb.Font = new Font(rtb.Font.FontFamily, size, rtb.Font.Style);
+        string keep = last;
+        last = null;
+        SetLog(keep ?? "");
+    }
+
     public void SetLog(string text)
     {
         if (text == last) return;
@@ -669,7 +710,7 @@ internal class ToastBanner : Panel
         textLabel.ForeColor = UiTheme.SubText;
         textLabel.BackColor = Color.Transparent;
         textLabel.AutoSize = false;
-        textLabel.Location = new Point(18, 34);
+        textLabel.Location = new Point(18, 36);
         Controls.Add(textLabel);
         closeLabel = new Label();
         closeLabel.Text = "\uE711";
@@ -714,9 +755,9 @@ internal class ToastBanner : Panel
         titleLabel.Size = new Size(textW, 20);
         Size sz = TextRenderer.MeasureText(textLabel.Text, UiTheme.Small, new Size(textW, 200),
             TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
-        int textH = Math.Max(18, Math.Min(72, sz.Height + 2));
+        int textH = Math.Max(20, Math.Min(80, sz.Height + 2));
         textLabel.Size = new Size(textW, textH);
-        Height = 34 + textH + 12;
+        Height = 36 + textH + 12;
         accentBar.Height = Height;
         closeLabel.Location = new Point(Width - 28, 10);
         Left = rightEdge - Width;

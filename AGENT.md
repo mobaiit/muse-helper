@@ -4,10 +4,10 @@
 
 ## 通道
 
-优先用 MQTT 快通道（如果配置存在且启用），文件通道是兜底，MQTT 连不上时用文件：
+工作模式二选一（运行状态页/托盘切换，status 里 mode= 显示当前模式）：MQTT 模式只走 MQTT、除日志外不写文件；文件模式只走文件、MQTT 断开。先看 mode 再选通道，不要两种都试：
 
 - `%LOCALAPPDATA%\MuseHelper` 目录的 `muse-helper-mqtt.json` 是小助手首次启动自动生成的配置（broker、端口、主题、密钥）。读它拿到配置，用仓库里的 `tools/muse_mqtt.py --config <配置路径> <指令...>` 发一批指令，脚本会加密签名、等回执并打印；`capture` 的截图会存成本地 jpg。加 `--online` 只查小助手在不在线。MQTT 批次自动带 `#id` 和 `#ts`，重复 id 回 duplicate，时间戳超过 5 分钟会被丢弃。
-- MQTT 配置里 `enabled` 为 false、脚本连不上或超时，就改走下面的文件通道，不要反复重试 MQTT。
+- mode=file 时 MQTT 不监听，别发 MQTT；mode=mqtt 时文件通道不监听，别写指令文件。切换模式只能用户在界面/托盘操作。
 
 文件通道（必须签名）：
 
@@ -32,7 +32,7 @@ tools/muse_file.py --config <配置路径> --dir <目录> --batch-file batch.txt
 - `muse-helper-done.txt`：最近一批指令执行完后更新，第一行是完成时间，接着是 `id=`、`result=`（`ok`/`partial`/`fail`/`duplicate`/`rejected`）、`source=`，后面逐行是每条指令的 `OK`/`FAIL`、耗时和失败原因；先看这里确认每条真的执行了
 - `muse-helper-log.txt`：操作日志，每批每条指令的成败都记在这里，排查问题先看它
 - `muse-helper-shot.jpg`：截图结果
-- `muse-helper-out.txt`：`ps` 命令输出和 `status` 状态
+- `muse-helper-out.txt`：`ps` 命令输出和 `status` 状态（仅文件模式；MQTT 模式输出随回执 ---OUT--- 返回，截图随 ---SHOT-BASE64--- 返回）
 
 写指令前确认指令文件为空或上一批已完成；写完等完成标记更新再读结果、发下一批。同一时间只由你一个智能体写，不要和别的程序抢。多批排队时用队列目录，不要往指令文件里连写。
 

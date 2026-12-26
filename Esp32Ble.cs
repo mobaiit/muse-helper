@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Numerics;
 using System.Security.Cryptography;
@@ -45,6 +46,116 @@ partial class MuseHelper
     static string Esp32StatusLine()
     {
         return Esp32StateText + (Esp32BoardName.Length > 0 ? "（" + Esp32BoardName + "）" : "");
+    }
+
+    // 自动重连（必须有：板子断了鼠标移动指令就发不到板子、控制不了手机）：
+    // 启动自动连上次选中的板子；意外断线最多自动重试 3 次（间隔 5/15 秒），
+    // 3 次失败就停，状态如实显示重连失败，不再无限重试；
+    // 用户手动点连接（或配对连接）时重新计数。手动断开同样停自动重连。
+    static volatile bool Esp32ManualDisconnect = false;
+    const int Esp32AutoReconnectMax = 3;
+    static volatile int Esp32AutoReconnectAttempts = 0;
+    static volatile string Esp32LastResult = "";
+    // 最近一次 ping 成功时刻：内部验证 ping 去重用，正常已连接不周期 ping。
+    static DateTime Esp32LastPingOkAt = DateTime.MinValue;
+    static string Esp32LastPingReply = "";
+    static bool Esp32AutoReconnectStarted = false;
+
+    static volatile bool Esp32LinkDown = false;
+
+    // 真实连接状态：有会话密钥还不够，GATT 链路断了就是断了，
+    // 不能界面显示已连接、指令却发不出去（假已连接）。
+    static bool Esp32IsConnected()
+    {
+        lock (Esp32Lock)
+        {
+            if (Esp32C2b == null || Esp32LinkDown) return false;
+            try
+            {
+                if (Esp32Device != null &&
+                    Esp32Device.ConnectionStatus != BluetoothConnectionStatus.Connected)
+                    return false;
+            }
+            catch { return false; }
+            return true;
+        }
+    }
+
+    static bool Esp32HasSelectedBoard()
+    {
+        var state = Esp32LoadState();
+        string sel;
+        return state.TryGetValue("selected", out sel) &&
+               state.ContainsKey("board." + sel + ".key");
+    }
+
+    static void StartEsp32AutoReconnect()
+    {
+        if (Esp32AutoReconnectStarted) return;
+        Esp32AutoReconnectStarted = true;
+        var th = new Thread(new ThreadStart(delegate
+        {
+            int[] backoff = new int[] { 5, 15 };
+            while (true)
+            {
+                if (Esp32ManualDisconnect || Esp32IsConnected() || !Esp32HasSelectedBoard())
+                {
+                    Esp32AutoReconnectAttempts = 0;
+                    Thread.Sleep(2000);
+                    continue;
+                }
+                if (Esp32AutoReconnectAttempts >= Esp32AutoReconnectMax)
+                {
+                    // 已重试满 3 次：停住不再重试，等用户手动点连接重新计数
+                    Esp32StateText = "重连失败";
+                    Thread.Sleep(2000);
+                    continue;
+                }
+                try
+                {
+                    string r = Esp32ConnectAuto();  // 连上次选中的板子，成功后自动 ping（FinishConnect）
+                    Esp32LastResult = r;
+                    Log("esp32 auto-reconnect ok: " + r);
+                    Esp32AutoReconnectAttempts = 0;
+                }
+                catch (Exception ex)
+                {
+                    if (Esp32ManualDisconnect) { Esp32AutoReconnectAttempts = 0; continue; }
+                    Esp32AutoReconnectAttempts++;
+                    int n = Esp32AutoReconnectAttempts;
+                    Log("esp32 auto-reconnect failed (" + n + "/" + Esp32AutoReconnectMax + "): " + ex.Message);
+                    if (n >= Esp32AutoReconnectMax)
+                    {
+                        Esp32StateText = "重连失败";
+                        Esp32LastResult = "自动重连失败：已重试 " + Esp32AutoReconnectMax +
+                            " 次（" + ex.Message + "），已停止重试；点「连接选中板子」手动重试";
+                        continue;
+                    }
+                    Esp32StateText = "重连中";
+                    Esp32LastResult = "自动重连失败（第 " + n + "/" + Esp32AutoReconnectMax + " 次）：" + ex.Message;
+                    int wait = backoff[Math.Min(n - 1, backoff.Length - 1)];
+                    // 等待期间每秒检查：手动断开/已连上/手动连接重置计数就立刻停等
+                    for (int i = 0; i < wait; i++)
+                    {
+                        if (Esp32ManualDisconnect || Esp32IsConnected() ||
+                            Esp32AutoReconnectAttempts == 0) break;
+                        Thread.Sleep(1000);
+                    }
+                }
+            }
+        }));
+        th.IsBackground = true;
+        th.Start();
+    }
+
+    // 手机端状态：板子状态 JSON 的 hid 字段（ok=手机 HID 已连）。
+    // 拿不到就返回未知，不显示假数据。
+    static string Esp32PhoneStatusText()
+    {
+        string st = Esp32LastStatus ?? "";
+        if (st.IndexOf("\"hid\":\"ok\"") >= 0) return "手机端：HID 已连接";
+        if (st.IndexOf("\"hid\":\"off\"") >= 0) return "手机端：HID 未连接";
+        return "手机端：未知";
     }
 
     // ---------- 字节小工具 ----------
@@ -432,12 +543,25 @@ partial class MuseHelper
 
     static string Esp32ScanText()
     {
+        // 扫描只是扫描，跟连接没有任何关系：已连接也照常扫描，
+        // 不拆 GATT 会话、不触发重连、不改连接状态。
+        bool connected = Esp32IsConnected();
+        string connectedName = Esp32BoardName;
         var boards = Esp32ScanBoards(10000);
-        if (boards.Count == 0) return "没扫到板子（确认板子通电、电脑蓝牙开着）";
         var sb = new StringBuilder();
+        bool connectedListed = false;
         foreach (var b in boards)
+        {
+            bool isConnected = connected && b.Name == connectedName;
+            if (isConnected) connectedListed = true;
             sb.Append(b.Name).Append(" 信号 ").Append(b.Rssi).Append(" dBm")
-              .Append(b.Paired ? " 已配对" : " 未配对").Append("\r\n");
+              .Append(b.Paired ? " 已配对" : " 未配对")
+              .Append(isConnected ? " 已连接" : "").Append("\r\n");
+        }
+        // 已连接板子不广播 CLI、扫不到时，仍保留它的已连接条目
+        if (connected && !connectedListed && connectedName.Length > 0)
+            sb.Append(connectedName).Append(" 已连接（连接中不广播，扫描未出现）\r\n");
+        if (sb.Length == 0) return "没扫到板子（确认板子通电、电脑蓝牙开着）";
         return sb.ToString().TrimEnd();
     }
 
@@ -446,6 +570,7 @@ partial class MuseHelper
         try { if (Esp32Session != null) Esp32Session.Dispose(); } catch { }
         try { if (Esp32Device != null) Esp32Device.Dispose(); } catch { }
         Esp32Device = null; Esp32Session = null; Esp32Mtu = 0; Esp32InChar = null; Esp32Inbox = null;
+        Esp32LinkDown = false;
         Esp32C2b = Esp32B2c = null;
         Esp32StateText = "未连接";
     }
@@ -464,36 +589,75 @@ partial class MuseHelper
         return 0;
     }
 
-    static ulong Esp32ConnectToLocked(ulong addr, string name) { return Esp32ConnectToLocked(addr, name, true); }
-    static ulong Esp32ConnectToLocked(ulong addr, string name, bool addrIsCli)
+    // WinRT 异步调用带超时等：不带超时一吃就是几十秒（Uncached GATT 查询实测），
+    // 单次 connect 曾拖到 126 秒。超时抛异常走失败路径，尽快停下显示。
+    static T Esp32Await<T>(Windows.Foundation.IAsyncOperation<T> op, int timeoutMs, string what)
+    {
+        var task = op.AsTask();
+        bool done;
+        try { done = task.Wait(Math.Max(500, timeoutMs)); }
+        catch (AggregateException ae)
+        {
+            if (ae.InnerException != null) throw ae.InnerException;
+            throw;
+        }
+        if (!done) throw new Exception(what + "超时");
+        return task.Result;
+    }
+
+    // maxAttempts/deadlineMs 由调用方定：自动重连每轮只做 1 次 GATT 尝试
+    // （3 轮自动重连合计最多 3 次，不和内部重试叠乘），单轮上限 15 秒；
+    // 手动连接最多 3 次 GATT 尝试、总上限 30 秒。
+    static ulong Esp32ConnectToLocked(ulong addr, string name, bool addrIsCli, int maxAttempts, int deadlineMs)
     {
         Esp32DisconnectLocked();
         Esp32BoardName = name ?? "";
         string lastErr = "蓝牙连接失败";
-        for (int attempt = 0; attempt < 3; attempt++)
+        var sw = Stopwatch.StartNew();
+        int attempt = 0;
+        for (; attempt < maxAttempts; attempt++)
         {
+            int Left() { return (int)(deadlineMs - sw.ElapsedMilliseconds); }
+            if (Left() <= 1000) { lastErr = "蓝牙连接超时"; break; }
             try
             {
                 // CLI 身份是随机静态地址、App 身份是公开地址：不带地址类型时
                 // Windows 对随机地址常常连不上，GATT 查询直接报 Unreachable。
-                var dev = BluetoothLEDevice.FromBluetoothAddressAsync(addr,
-                    addrIsCli ? BluetoothAddressType.Random : BluetoothAddressType.Public).AsTask().Result;
+                var dev = Esp32Await(BluetoothLEDevice.FromBluetoothAddressAsync(addr,
+                    addrIsCli ? BluetoothAddressType.Random : BluetoothAddressType.Public),
+                    Math.Min(5000, Left()), "蓝牙连接");
                 if (dev == null) throw new Exception("蓝牙连接失败");
                 // 维持 GATT 会话并等 MTU 协商：配对回复 55 字节，默认 MTU 23 时
                 // 板子发不出通知会静默丢弃，电脑只看到等回复超时。
-                var session = GattSession.FromDeviceIdAsync(dev.BluetoothDeviceId).AsTask().Result;
+                var session = Esp32Await(GattSession.FromDeviceIdAsync(dev.BluetoothDeviceId),
+                    Math.Min(5000, Left()), "蓝牙会话");
                 session.MaintainConnection = true;
-                for (int i = 0; i < 50 && dev.ConnectionStatus != BluetoothConnectionStatus.Connected; i++)
+                for (int i = 0; i < 30 && dev.ConnectionStatus != BluetoothConnectionStatus.Connected; i++)
                     Thread.Sleep(100);
-                for (int i = 0; i < 50 && session.MaxPduSize < 64; i++) Thread.Sleep(100);
+                for (int i = 0; i < 20 && dev.ConnectionStatus == BluetoothConnectionStatus.Connected
+                     && session.MaxPduSize < 64; i++) Thread.Sleep(100);
                 Esp32Mtu = session.MaxPduSize;
                 Log("esp32 gatt mtu=" + Esp32Mtu + " status=" + dev.ConnectionStatus);
-                var svcRes = dev.GetGattServicesForUuidAsync(Esp32Svc, BluetoothCacheMode.Uncached).AsTask().Result;
+                // 特征查询先走缓存：刚断开就 Uncached 查询常吃 AccessDenied，
+                // 一吃就是几十秒；缓存没有再 Uncached 兜底（都带超时、受总上限约束）。
+                var svcRes = Esp32Await(dev.GetGattServicesForUuidAsync(Esp32Svc, BluetoothCacheMode.Cached),
+                    Math.Min(5000, Left()), "查板子服务");
+                if (svcRes.Status != GattCommunicationStatus.Success || svcRes.Services.Count == 0)
+                    svcRes = Esp32Await(dev.GetGattServicesForUuidAsync(Esp32Svc, BluetoothCacheMode.Uncached),
+                        Math.Min(8000, Left()), "查板子服务");
                 if (svcRes.Status != GattCommunicationStatus.Success || svcRes.Services.Count == 0)
                     throw new Exception("板子没有 CLI 服务（" + svcRes.Status + "）");
                 var svc = svcRes.Services[0];
-                var inRes = svc.GetCharacteristicsForUuidAsync(Esp32In, BluetoothCacheMode.Uncached).AsTask().Result;
-                var outRes = svc.GetCharacteristicsForUuidAsync(Esp32Out, BluetoothCacheMode.Uncached).AsTask().Result;
+                var inRes = Esp32Await(svc.GetCharacteristicsForUuidAsync(Esp32In, BluetoothCacheMode.Cached),
+                    Math.Min(5000, Left()), "查板子特征");
+                if (inRes.Status != GattCommunicationStatus.Success || inRes.Characteristics.Count == 0)
+                    inRes = Esp32Await(svc.GetCharacteristicsForUuidAsync(Esp32In, BluetoothCacheMode.Uncached),
+                        Math.Min(8000, Left()), "查板子特征");
+                var outRes = Esp32Await(svc.GetCharacteristicsForUuidAsync(Esp32Out, BluetoothCacheMode.Cached),
+                    Math.Min(5000, Left()), "查板子特征");
+                if (outRes.Status != GattCommunicationStatus.Success || outRes.Characteristics.Count == 0)
+                    outRes = Esp32Await(svc.GetCharacteristicsForUuidAsync(Esp32Out, BluetoothCacheMode.Uncached),
+                        Math.Min(8000, Left()), "查板子特征");
                 if (inRes.Status != GattCommunicationStatus.Success ||
                     outRes.Status != GattCommunicationStatus.Success ||
                     inRes.Characteristics.Count == 0 || outRes.Characteristics.Count == 0)
@@ -508,11 +672,25 @@ partial class MuseHelper
                     Log("esp32 rx frame type=0x" + (b.Length > 0 ? b[0].ToString("x2") : "--") + " len=" + b.Length);
                     try { inbox.Add(b); } catch { }  // 只进本次会话的队列，旧连接通知不串入
                 };
-                var cccd = outChar.WriteClientCharacteristicConfigurationDescriptorAsync(
-                    GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask().Result;
+                var cccd = Esp32Await(outChar.WriteClientCharacteristicConfigurationDescriptorAsync(
+                    GattClientCharacteristicConfigurationDescriptorValue.Notify),
+                    Math.Min(5000, Left()), "订阅板子通知");
                 if (cccd != GattCommunicationStatus.Success)
                     throw new Exception("订阅板子通知失败（" + cccd + "）");
                 Esp32Device = dev;
+                Esp32LinkDown = false;
+                dev.ConnectionStatusChanged += delegate(BluetoothLEDevice sender, object args)
+                {
+                    if (sender.ConnectionStatus != BluetoothConnectionStatus.Connected &&
+                        object.ReferenceEquals(sender, Esp32Device))
+                    {
+                        Esp32LinkDown = true;
+                        if (!Esp32ManualDisconnect)
+                            Esp32StateText = Esp32AutoReconnectAttempts >= Esp32AutoReconnectMax
+                                ? "重连失败" : "重连中";
+                        Log("esp32 gatt link down: " + sender.ConnectionStatus);
+                    }
+                };
                 Esp32Session = session;
                 Esp32InChar = inRes.Characteristics[0];
                 return addr;
@@ -522,23 +700,33 @@ partial class MuseHelper
                 lastErr = ex.Message;
                 Esp32DisconnectLocked();
                 Esp32BoardName = name ?? "";
-                if (attempt == 2) break;
-                ulong cli = Esp32ResolveCliAddr(addr, name);
-                if (cli != 0 && cli != addr) { addr = cli; addrIsCli = true; }
-                else if (cli != 0) addrIsCli = true;
-                else Thread.Sleep(1000);
+                if (attempt >= maxAttempts - 1) break;
+                if (addrIsCli)
+                {
+                    // CLI 地址已知就别扫描找地址（一次 12 秒，还扫不到已连接的板子）；
+                    // 等 Windows 把旧 GATT 会话收干净再重试。
+                    Thread.Sleep(2000);
+                }
+                else
+                {
+                    ulong cli = Esp32ResolveCliAddr(addr, name);
+                    if (cli != 0 && cli != addr) { addr = cli; addrIsCli = true; }
+                    else if (cli != 0) addrIsCli = true;
+                    else Thread.Sleep(1000);
+                }
             }
         }
-        throw new Exception(lastErr + "，已重试 3 次（确认板子屏幕「配对电脑」窗开着、离电脑近一点）");
+        throw new Exception(lastErr + "（尝试 " + Math.Min(attempt + 1, maxAttempts) + " 次，耗时 " +
+            (sw.ElapsedMilliseconds / 1000) + " 秒；确认板子屏幕「配对电脑」窗开着、离电脑近一点）");
     }
 
     static void Esp32WriteLocked(byte[] frame)
     {
         Log("esp32 tx frame type=0x" + (frame.Length > 0 ? frame[0].ToString("x2") : "--") +
             " len=" + frame.Length + " mtu=" + Esp32Mtu);
-        var st = Esp32InChar.WriteValueAsync(
+        var st = Esp32Await(Esp32InChar.WriteValueAsync(
             CryptographicBuffer.CreateFromByteArray(frame),
-            GattWriteOption.WriteWithResponse).AsTask().Result;
+            GattWriteOption.WriteWithResponse), 5000, "蓝牙写入");
         if (st != GattCommunicationStatus.Success)
             throw new Exception("蓝牙写入失败（" + st + "）");
     }
@@ -578,7 +766,7 @@ partial class MuseHelper
         var basePoint = new byte[32]; basePoint[0] = 9;
         byte[] cPub = X25519(priv, basePoint);
         Esp32WriteLocked(Concat(new byte[] { 0x01 }, cPub, cid));
-        byte[] body = Esp32WaitPlainLocked(0x81, 10000);
+        byte[] body = Esp32WaitPlainLocked(0x81, 6000);
         if (body.Length != 54) throw new Exception("配对回复长度不对");
         var bPub = new byte[32]; Buffer.BlockCopy(body, 0, bPub, 0, 32);
         var boardId = new byte[6]; Buffer.BlockCopy(body, 32, boardId, 0, 6);
@@ -599,7 +787,7 @@ partial class MuseHelper
     {
         byte[] cNonce = RandomBytes(16);
         Esp32WriteLocked(Concat(new byte[] { 0x02 }, cid, cNonce));
-        byte[] body = Esp32WaitPlainLocked(0x82, 10000);
+        byte[] body = Esp32WaitPlainLocked(0x82, 5000);
         if (body.Length != 38) throw new Exception("会话回复长度不对");
         var bNonce = new byte[16]; Buffer.BlockCopy(body, 0, bNonce, 0, 16);
         var mac = new byte[16]; Buffer.BlockCopy(body, 22, mac, 0, 16);
@@ -640,10 +828,42 @@ partial class MuseHelper
         throw new Exception("这台电脑还没和板子配对：先点板子屏幕「配对电脑」开窗，再点「连接选中板子」");
     }
 
+    // 连接后板子会推一帧状态（与回复共用帧序号）：排空它再报已连接，
+    // 免得状态帧和下一条指令的回复在队列里交错。
+    static void Esp32DrainInboxLocked(int ms)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(ms);
+        while (true)
+        {
+            int left = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
+            if (left <= 0) return;
+            byte[] frame;
+            if (!Esp32Inbox.TryTake(out frame, left)) return;
+            if (frame.Length == 0 || frame[0] != 0x10 || Esp32B2c == null) continue;
+            try
+            {
+                uint ctr;
+                byte[] p = OpenFrame(Esp32B2c, (byte)'B', frame, out ctr);
+                if (ctr == Esp32RxCtr + 1)
+                {
+                    Esp32RxCtr = ctr;
+                    if (p.Length > 0 && p[0] == (byte)'s')
+                        Esp32LastStatus = Encoding.UTF8.GetString(p, 1, p.Length - 1);
+                }
+            }
+            catch { }
+        }
+    }
+
     static string Esp32FinishConnectLocked()
     {
-        string reply = Esp32CmdLocked("ping", 10000);
+        // 连接/重连成功自动 ping 一次确认链路
+        string reply = Esp32CmdLocked("ping", 6000);
+        Esp32LastPingOkAt = DateTime.UtcNow;
+        Esp32LastPingReply = reply;
+        Esp32DrainInboxLocked(300);
         Esp32StateText = "已连接";
+        Esp32LastResult = "已连接 " + Esp32BoardName + "，ping -> " + reply;
         return reply;
     }
 
@@ -660,13 +880,15 @@ partial class MuseHelper
     static string Esp32PairAndConnectBoard(ulong addr, string name) { return Esp32PairAndConnectBoard(addr, name, true); }
     static string Esp32PairAndConnectBoard(ulong addr, string name, bool addrIsCli)
     {
+        Esp32ManualDisconnect = false;
+        Esp32AutoReconnectAttempts = 0;  // 手动配对连接：自动重连重新计数
         lock (Esp32Lock)
         {
             try
             {
                 Log("esp32 pair-connect start: " + name);
                 Esp32StateText = "连接中";
-                addr = Esp32ConnectToLocked(addr, name, addrIsCli);
+                addr = Esp32ConnectToLocked(addr, name, addrIsCli, 3, 30000);
                 Log("esp32 gatt connected, sending pair frame: " + name);
                 Esp32PairLocked(addr, name);
                 Esp32HelloRememberedLocked(addr, name);
@@ -689,13 +911,51 @@ partial class MuseHelper
     static string Esp32ConnectBoard(ulong addr, string name) { return Esp32ConnectBoard(addr, name, true); }
     static string Esp32ConnectBoard(ulong addr, string name, bool addrIsCli)
     {
+        return Esp32ConnectBoardCore(addr, name, addrIsCli, true);
+    }
+
+    static string Esp32ConnectBoardCore(ulong addr, string name, bool addrIsCli, bool clearManual)
+    {
+        if (clearManual)
+        {
+            Esp32ManualDisconnect = false;
+            Esp32AutoReconnectAttempts = 0;  // 手动连接：自动重连重新计数
+        }
         lock (Esp32Lock)
         {
+            // 已经连着这块板子就别拆会话重连（拆重连正是 ping 超时级联的源头之一）：
+            // ping 验证通就直接报已连接，不通才走完整重连。
+            if (Esp32C2b != null && !Esp32LinkDown && Esp32Device != null &&
+                Esp32Device.ConnectionStatus == BluetoothConnectionStatus.Connected &&
+                (string.IsNullOrEmpty(name) || name == Esp32BoardName))
+            {
+                // 15 秒内刚 ping 通就别再 ping（自动重连线程与指令重连竞态时的重复验证）
+                if ((DateTime.UtcNow - Esp32LastPingOkAt).TotalSeconds < 15)
+                {
+                    Esp32StateText = "已连接";
+                    return "已连接（" + Esp32BoardName + "，ping -> " + Esp32LastPingReply + "）";
+                }
+                try
+                {
+                    string r = Esp32CmdLocked("ping", 4000);
+                    Esp32LastPingOkAt = DateTime.UtcNow;
+                    Esp32LastPingReply = r;
+                    Esp32StateText = "已连接";
+                    return "已连接（" + Esp32BoardName + "，ping -> " + r + "）";
+                }
+                catch (Exception ex)
+                {
+                    Log("esp32 connect: existing session ping failed (" + ex.Message + "), reconnecting");
+                    Esp32DisconnectLocked();
+                }
+            }
             try
             {
                 Log("esp32 connect start: " + name);
                 Esp32StateText = "连接中";
-                addr = Esp32ConnectToLocked(addr, name, addrIsCli);
+                addr = clearManual
+                    ? Esp32ConnectToLocked(addr, name, addrIsCli, 3, 30000)
+                    : Esp32ConnectToLocked(addr, name, addrIsCli, 1, 15000);
                 if (!Esp32HasRecord(addr))
                 {
                     // 一个「连接」按钮：没记录自动配对（板子需开「配对电脑」窗）。
@@ -732,6 +992,7 @@ partial class MuseHelper
     // 忘记这块板子：删本地配对记录并断开，下次连接自动重新配对。
     static string Esp32ForgetBoard(Esp32BoardInfo b)
     {
+        Esp32ManualDisconnect = true;
         lock (Esp32Lock)
         {
             Esp32DisconnectLocked();
@@ -779,15 +1040,28 @@ partial class MuseHelper
         return Esp32PairAndConnectBoard(b);
     }
 
+    // 自动重连专用：不清除手动断开标志，连接前再查一次，防和手动断开竞态
+    static string Esp32ConnectAuto()
+    {
+        if (Esp32ManualDisconnect) throw new Exception("已手动断开");
+        var state = Esp32LoadState();
+        string sel;
+        if (!state.TryGetValue("selected", out sel) ||
+            !state.ContainsKey("board." + sel + ".key"))
+            throw new Exception("还没有上次选中的板子");
+        ulong addr = Convert.ToUInt64(sel, 16);
+        string name;
+        state.TryGetValue("board." + sel + ".name", out name);
+        if (Esp32ManualDisconnect) throw new Exception("已手动断开");
+        return Esp32ConnectBoardCore(addr, name ?? "", true, false);
+    }
+
     // 用已保存的配对直接连接：优先上次选中的那块
     static string Esp32Connect() { return Esp32Connect(""); }
     static string Esp32Connect(string namePart)
     {
-        lock (Esp32Lock)
-        {
-            if (Esp32Device != null && Esp32C2b != null && string.IsNullOrEmpty(namePart))
-                return "已连接";
-        }
+        if (Esp32IsConnected() && string.IsNullOrEmpty(namePart))
+            return "已连接";
         if (!string.IsNullOrEmpty(namePart))
         {
             var b = Esp32FindBoard(namePart);
@@ -847,25 +1121,73 @@ partial class MuseHelper
         }
     }
 
-    // 指令通道入口：esp32 <命令>，没连上先自动连上次选中的板子
-    static string Esp32Command(string command)
+    // 指令通道入口：esp32 <命令>，没连上先自动连上次选中的板子。
+    // 单次超时 6 秒（不再干等 20 秒）；ping 超时自动重建会话重试一次；
+    // 失败后状态如实显示重连中，自动重连线程接手。
+    static string Esp32Command(string command) { return Esp32Command(command, null); }
+
+    static string Esp32Command(string command, Action<string> progress)
     {
-        bool connected;
-        lock (Esp32Lock) connected = Esp32C2b != null;
-        if (!connected) Esp32Connect();
-        lock (Esp32Lock)
+        var sw = Stopwatch.StartNew();
+        bool isPing = command.Trim() == "ping";
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            try { return Esp32CmdLocked(command, 20000); }
-            catch
+            if (!Esp32IsConnected())
             {
-                Esp32DisconnectLocked();
-                throw;
+                if (attempt > 0 && progress != null) progress("ping 超时，正在重建连接重试…");
+                string connectResult = Esp32Connect();
+                // 连接/重连成功时 FinishConnect 已自动 ping 一次：
+                // 本条指令本身就是 ping 时直接用那次结果，不再连 ping 第二次。
+                if (isPing && connectResult != null)
+                {
+                    int pi = connectResult.IndexOf("ping -> ");
+                    if (pi >= 0)
+                    {
+                        string reply = connectResult.Substring(pi + 8).TrimEnd('）', ')', ' ');
+                        Esp32LastPingOkAt = DateTime.UtcNow;
+                        Esp32LastPingReply = reply;
+                        return reply;
+                    }
+                }
+            }
+            try
+            {
+                lock (Esp32Lock) return Esp32CmdLocked(command, 6000);
+            }
+            catch (Exception ex)
+            {
+                lock (Esp32Lock)
+                {
+                    Esp32DisconnectLocked();
+                    Esp32StateText = Esp32ManualDisconnect ? "已手动断开" : "重连中";
+                }
+                Log("esp32 cmd failed attempt " + (attempt + 1) + ": " + command + " - " + ex.Message);
+                if (!isPing || attempt == 1)
+                    throw new Exception(ex.Message + "（耗时 " + sw.ElapsedMilliseconds + "ms" +
+                        (isPing ? "，已重建连接重试一次仍失败" : "") + "）");
+                // ping 是幂等的：重建会话后重试一次（其他指令可能已执行只是回复丢了，不盲目重发）
             }
         }
+        throw new Exception("等板子回复超时：" + command);
     }
 
+    // 界面测试 ping：显示耗时，重试过程有进度文案
+    static string Esp32Ping(Action<string> progress)
+    {
+        var sw = Stopwatch.StartNew();
+        string r = Esp32Command("ping", progress);
+        return r + "（耗时 " + sw.ElapsedMilliseconds + "ms）";
+    }
+
+    // 手动断开：停自动重连，直到再点连接
     static void Esp32Disconnect()
     {
-        lock (Esp32Lock) Esp32DisconnectLocked();
+        Esp32ManualDisconnect = true;
+        lock (Esp32Lock)
+        {
+            Esp32DisconnectLocked();
+            Esp32StateText = "已手动断开";
+        }
+        Esp32LastResult = "已手动断开，自动重连已停；点「连接选中板子」恢复";
     }
 }
