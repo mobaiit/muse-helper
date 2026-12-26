@@ -62,6 +62,119 @@ partial class MuseHelper
     static HashSet<string> ProcessedIds = null;
     static readonly object LogLock = new object();
 
+    // 工作模式二选一（v1.3.7 重构）：mqtt / file，不再双通道兜底。
+    // MQTT 模式：指令与回执全走 MQTT，除日志（小助手日志+投屏日志）与改设置时的
+    // 配置文件外不写任何文件，去重记录只放内存。文件模式：原文件通道逻辑，
+    // MQTT 完全断开。模式存 config 的 workmode，重启保持；新装默认 mqtt。
+    static volatile string WorkMode = "mqtt";
+    // MQTT 手动断开：与切文件模式区分，仍是 MQTT 模式只是通道断开；
+    // 手动断开后不自动重连，存 config 跨重启保持，点「连接 MQTT」才恢复。
+    static volatile bool MqttManualOff = false;
+    static volatile bool BatchExecuting = false;
+    static volatile int MqttQueueCount = 0;
+    static readonly AutoResetEvent ModeWake = new AutoResetEvent(false);
+    // 当前批次的输出（ps/status/esp32/airplay 结果与截图）：MQTT 模式只放内存
+    // 随回执发回，文件模式才落 out/shot 文件。BatchLock 保证同时只有一批。
+    [ThreadStatic] static string BatchSource;
+    static string LastOutText = null;
+    static string LastShotBase64 = null;
+
+    static void InitWorkMode()
+    {
+        string m = ReadConfigValue("workmode");
+        WorkMode = (m == "file") ? "file" : "mqtt";
+        MqttManualOff = ReadConfigValue("mqttmanualoff") == "1";
+    }
+
+    static void SetMqttManualOff(bool off)
+    {
+        if (MqttManualOff == off) return;
+        MqttManualOff = off;
+        WriteConfigValue("mqttmanualoff", off ? "1" : "0");
+        Log(off ? "MQTT manual disconnect (no auto-reconnect)" : "MQTT manual connect");
+        RequestMqttRestart();
+    }
+
+    static string WorkModeText() { return WorkMode == "file" ? "文件模式" : "MQTT 模式"; }
+
+    // MQTT 是否已配置到可连接：主题/密钥/broker 齐全且密钥是合法 Base64。
+    // 新装 LoadOrCreate 会自动生成公共 broker + 主题/密钥，所以默认可切。
+    static bool MqttConfigured(out string why)
+    {
+        why = null;
+        try
+        {
+            var cfg = LoadOrCreateMqttConfig();
+            if (string.IsNullOrEmpty(cfg.Topic) || string.IsNullOrEmpty(cfg.Key))
+            { why = "主题或密钥为空"; return false; }
+            if (string.IsNullOrEmpty(cfg.Broker))
+            { why = cfg.Channel == "emqx" ? "EMQX Cloud 还没填 Broker 地址" : "Broker 地址为空"; return false; }
+            if (Convert.FromBase64String(cfg.Key).Length == 0)
+            { why = "密钥格式无效"; return false; }
+            return true;
+        }
+        catch { why = "密钥格式无效"; return false; }
+    }
+
+    // 热切换模式：等正在执行的批次跑完再切，另一条通道立即关闭。
+    // 在后台线程调用（等待批次可能较久），done 回调给界面提示结果。
+    static void DoModeSwitchAsync(string target, Action<string> done)
+    {
+        var th = new Thread(new ThreadStart(delegate
+        {
+            string msg;
+            try
+            {
+                if (target == WorkMode) { msg = "已经是" + WorkModeText(); }
+                else
+                {
+                    if (target == "mqtt")
+                    {
+                        string why;
+                        if (!MqttConfigured(out why))
+                        {
+                            if (done != null) done("MQTT 还没配置好（" + why + "），先去「MQTT 设置」页填好再切。");
+                            return;
+                        }
+                    }
+                    while (BatchExecuting) Thread.Sleep(200);
+                    lock (BatchLock)
+                    {
+                        WorkMode = target;
+                        WriteConfigValue("workmode", target);
+                        if (target == "file")
+                        {
+                            // 进文件模式先清掉旧指令文件防重放，队列目录建好；
+                            // 去重记录从文件补回（文件模式按原逻辑落盘）。
+                            try { Directory.CreateDirectory(QueueDir); } catch { }
+                            try { File.WriteAllText(CmdFile, ""); } catch { }
+                            if (ProcessedIds == null) ProcessedIds = LoadProcessedIds();
+                            else foreach (string id in LoadProcessedIds()) ProcessedIds.Add(id);
+                        }
+                    }
+                    MqttQueueCount = 0;
+                    Log("MODE switch to " + target);
+                    RequestMqttRestart();  // mqtt: 立即连接；file: 立即断开且不再监听
+                    ModeWake.Set();
+                    msg = "已切换到" + WorkModeText() +
+                        (target == "mqtt" ? "，文件通道已关闭" : "，MQTT 已断开");
+                }
+            }
+            catch (Exception ex) { msg = "切换失败：" + ex.Message; }
+            if (done != null) done(msg);
+        }));
+        th.IsBackground = true;
+        th.Start();
+    }
+
+    // 批次输出出口：MQTT 批次只进内存，文件批次写 out 文件（原逻辑）。
+    static void WriteOut(string text)
+    {
+        LastOutText = text;
+        if (BatchSource == "mqtt") return;
+        try { File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"), text); } catch { }
+    }
+
     // 不打扰与托盘状态
     static volatile bool Paused = false;
     static string CurrentState = "空闲";
@@ -404,6 +517,7 @@ partial class MuseHelper
             TrayRef = tray;
             tray.Visible = true;
             var menu = new ContextMenuStrip();
+            menu.Font = UiTheme.MenuFont; // 托盘菜单=正文类 10.5pt
             var statusItem = new ToolStripMenuItem("Muse小助手 v" + Version + " 空闲");
             statusItem.Enabled = false;
             menu.Items.Add(statusItem);
@@ -418,6 +532,39 @@ partial class MuseHelper
                     Paused ? "已暂停，指令会排队等着，不执行" : "已恢复执行指令", ToolTipIcon.Info);
             };
             menu.Items.Add(pauseItem);
+            var modeMenu = new ToolStripMenuItem("工作模式");
+            var modeMqttItem = new ToolStripMenuItem("MQTT 模式");
+            var modeFileItem = new ToolStripMenuItem("文件模式");
+            modeMenu.DropDownItems.Add(modeMqttItem);
+            modeMenu.DropDownItems.Add(modeFileItem);
+            menu.Items.Add(modeMenu);
+            Action<string> traySwitchMode = delegate(string target)
+            {
+                if (target == WorkMode) return;
+                if (target == "mqtt")
+                {
+                    string why;
+                    if (!MqttConfigured(out why))
+                    {
+                        MessageBox.Show("MQTT 还没配置好（" + why + "），先打开主窗口去「MQTT 设置」页填好再切。",
+                            "Muse小助手", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        ShowMainWindow();
+                        return;
+                    }
+                }
+                string other = target == "mqtt" ? "文件通道" : "MQTT 连接";
+                var r = MessageBox.Show(
+                    "切换到" + (target == "mqtt" ? "MQTT 模式" : "文件模式") + "？\r\n" +
+                    "正在执行的指令会先跑完，之后" + other + "立即关闭，两种模式只能选一种。",
+                    "Muse小助手", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+                if (r != DialogResult.OK) return;
+                DoModeSwitchAsync(target, delegate(string msg)
+                {
+                    try { tray.ShowBalloonTip(4000, "Muse小助手", msg, ToolTipIcon.Info); } catch { }
+                });
+            };
+            modeMqttItem.Click += delegate { traySwitchMode("mqtt"); };
+            modeFileItem.Click += delegate { traySwitchMode("file"); };
             tray.DoubleClick += delegate { ShowMainWindow(); };
             var settingsMenu = new ToolStripMenuItem("设置");
             var autostartItem = new ToolStripMenuItem("开机自启");
@@ -506,6 +653,8 @@ partial class MuseHelper
                 autoUpdateItem.Checked = AutoUpdateEnabled();
                 checkItem.Text = LatestVersion != null ? ("有新版 v" + LatestVersion + "，点此更新") : "检查更新";
                 pauseItem.Checked = Paused;
+                modeMqttItem.Checked = WorkMode == "mqtt";
+                modeFileItem.Checked = WorkMode == "file";
                 esp32Item.Text = "ESP32：" + Esp32StatusLine();
                 airplayItem.Text = "投屏：" + AirPlayStatusLine();
                 airplayToggleItem.Text = AirPlayRunning() ? "停止投屏" : "启动投屏";
@@ -520,12 +669,15 @@ partial class MuseHelper
             updateTimer.Tick += delegate { CheckForUpdate(false); };
             updateTimer.Start();
             CheckForUpdate(false);
+            InitWorkMode();
+            Log("MODE " + WorkMode);
             var t = new Thread(Loop);
             t.IsBackground = true;
             t.Start();
             var mqttThread = new Thread(MqttLoop);
             mqttThread.IsBackground = true;
             mqttThread.Start();
+            StartEsp32AutoReconnect();
             // 更新成功/首次安装后的第一次启动自动弹出主窗口提示新版本，
             // 靠 lastseenversion 与当前 Version 比对；版本一致的日常自启保持进托盘。
             string lastSeen = ReadConfigValue("lastseenversion");
@@ -604,7 +756,6 @@ partial class MuseHelper
                 }
             }
             MigrateFromDocuments();
-            try { File.WriteAllText(CmdFile, ""); } catch { }
             if (!string.Equals(self, InstallPath, StringComparison.OrdinalIgnoreCase))
                 File.Copy(self, InstallPath, true);
             bool autostartWasOff = TaskExists() && !AutostartEnabled();
@@ -928,6 +1079,17 @@ partial class MuseHelper
         try
         {
             set.Add(id);
+            // MQTT 模式去重只放内存不落盘（重启清空，用户已接受）；
+            // 文件模式按原逻辑写 processed 文件。
+            if (BatchSource == "mqtt")
+            {
+                if (set.Count > 500)
+                {
+                    var old = new List<string>(set);
+                    for (int i = 0; i < old.Count - 500; i++) set.Remove(old[i]);
+                }
+                return;
+            }
             var list = new List<string>(set);
             if (list.Count > 200) list.RemoveRange(0, list.Count - 200);
             File.WriteAllLines(ProcessedFile, list.ToArray());
@@ -1023,13 +1185,13 @@ partial class MuseHelper
             try { proc.WaitForExit(3000); } catch { }
             string partial;
             lock (sb) partial = sb.ToString();
-            File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"), partial);
+            WriteOut(partial);
             throw new Exception("ps 超时 " + timeoutMs + "ms，已终止");
         }
         proc.WaitForExit();
         string outText;
         lock (sb) outText = sb.ToString();
-        File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"), outText);
+        WriteOut(outText);
         return outText;
     }
 
@@ -1106,11 +1268,13 @@ partial class MuseHelper
             else if (p[0] == "status")
             {
                 var b = Screen.PrimaryScreen.Bounds;
-                File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"),
-                    "version=" + Version + "\r\nautostart=" + AutostartCache + "\r\nautoupdate=" + AutoUpdateEnabled() +
+                WriteOut(
+                    "version=" + Version + "\r\nmode=" + WorkMode +
+                    "\r\nautostart=" + AutostartCache + "\r\nautoupdate=" + AutoUpdateEnabled() +
                     "\r\nscreen=" + b.Width + "x" + b.Height +
                     "\r\npaused=" + Paused + "\r\nstate=" + CurrentState + "\r\nmqtt=" + MqttState +
-                    "\r\nqueue=" + PendingQueueFiles().Length + "\r\nesp32=" + Esp32StatusLine() +
+                    "\r\nqueue=" + (WorkMode == "mqtt" ? MqttQueueCount : PendingQueueFiles().Length) +
+                    "\r\nesp32=" + Esp32StatusLine() +
                     "\r\nairplay=" + AirPlayStatusLine() +
                     "\r\ndir=" + AppDir + "\r\n");
             }
@@ -1158,11 +1322,10 @@ partial class MuseHelper
                 result = Esp32Connect(sub.Length > 4 ? sub.Substring(5).Trim() : "");  // pair 指令保留兼容，内部统一连接/自动配对
             else if (sub == "connect" || sub.StartsWith("connect "))
                 result = Esp32Connect(sub.Length > 7 ? sub.Substring(8).Trim() : "");
-            else if (sub == "disconnect") { Esp32Disconnect(); result = "已断开"; }
+            else if (sub == "disconnect") { Esp32Disconnect(); result = "已手动断开（自动重连已停）"; }
             else if (sub == "status") result = Esp32StatusLine();
             else result = Esp32Command(sub);
-            File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"),
-                "esp32=" + Esp32StatusLine() + "\r\nreply=" + result + "\r\n");
+            WriteOut("esp32=" + Esp32StatusLine() + "\r\nreply=" + result + "\r\n");
         }
         else if (p[0] == "airplay" && p.Length >= 2)
         {
@@ -1174,8 +1337,7 @@ partial class MuseHelper
             else if (sub == "status") result = AirPlayStatusLine();
             else if (sub == "install") result = AirPlayInstall(null);
             else throw new Exception("airplay 只支持 install|start|stop|status");
-            File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"),
-                "airplay=" + AirPlayStatusLine() + "\r\nreply=" + result + "\r\n");
+            WriteOut("airplay=" + AirPlayStatusLine() + "\r\nreply=" + result + "\r\n");
         }
         else if (p[0] == "capture")
         {
@@ -1199,7 +1361,16 @@ partial class MuseHelper
                     var enc = ImageCodecInfo.GetImageEncoders()[1];
                     var par = new EncoderParameters(1);
                     par.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 80L);
-                    small.Save(ShotFile, enc, par);
+                    if (BatchSource == "mqtt")
+                    {
+                        // MQTT 模式截图只进内存随回执发回，不写 shot 文件
+                        using (var ms = new MemoryStream())
+                        {
+                            small.Save(ms, enc, par);
+                            LastShotBase64 = Convert.ToBase64String(ms.ToArray());
+                        }
+                    }
+                    else small.Save(ShotFile, enc, par);
                 }
             }
         }
@@ -1217,6 +1388,16 @@ partial class MuseHelper
     }
 
     static string ExecuteBatchInner(string raw, string source, HashSet<string> processedIds)
+    {
+        BatchSource = source;
+        LastOutText = null;
+        LastShotBase64 = null;
+        BatchExecuting = true;
+        try { return ExecuteBatchBody(raw, source, processedIds); }
+        finally { BatchExecuting = false; BatchSource = null; }
+    }
+
+    static string ExecuteBatchBody(string raw, string source, HashSet<string> processedIds)
     {
         var lines = new List<string>(raw.Split(new char[] { '\r', '\n' }));
         string id; int timeoutMs; bool keepFocus; bool waitUser; List<string> commands;
@@ -1284,39 +1465,56 @@ partial class MuseHelper
                "\r\nsource=" + source + "\r\n" + string.Join("\r\n", results.ToArray()) + "\r\n";
     }
 
+    // 文件模式循环：MQTT 模式下完全不监听、不写任何通道文件，
+    // 切到文件模式才建队列目录、清旧指令文件并开始监听。
     static void Loop()
     {
         MigrateFromDocuments();
-        // Never replay a stale command left over from before a reboot/restart.
-        try { File.WriteAllText(CmdFile, ""); } catch { }
-        try { Directory.CreateDirectory(QueueDir); } catch { }
-        Log("START v" + Version);
-        ProcessedIds = LoadProcessedIds();
+        Log("START v" + Version + " mode=" + WorkMode);
+        if (ProcessedIds == null)
+            ProcessedIds = WorkMode == "file" ? LoadProcessedIds() : new HashSet<string>();
         var processedIds = ProcessedIds;
+        bool fileReady = false;
         // Event-driven wakeup: the OS tells us when the command file or a
         // queue file changes, so the thread sleeps instead of polling.
         // A slow 5s fallback poll covers any missed event.
         var wake = new AutoResetEvent(false);
         FileSystemWatcher watcher = null;
         FileSystemWatcher queueWatcher = null;
-        try
-        {
-            watcher = new FileSystemWatcher(AppDir, Path.GetFileName(CmdFile));
-            watcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName;
-            watcher.Changed += delegate { wake.Set(); };
-            watcher.Created += delegate { wake.Set(); };
-            watcher.Renamed += delegate { wake.Set(); };
-            watcher.EnableRaisingEvents = true;
-            queueWatcher = new FileSystemWatcher(QueueDir, "*.cmd");
-            queueWatcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName;
-            queueWatcher.Changed += delegate { wake.Set(); };
-            queueWatcher.Created += delegate { wake.Set(); };
-            queueWatcher.Renamed += delegate { wake.Set(); };
-            queueWatcher.EnableRaisingEvents = true;
-        }
-        catch { watcher = null; queueWatcher = null; }
         while (true)
         {
+            if (WorkMode != "file")
+            {
+                // MQTT 模式：文件通道关闭，等模式切换唤醒（或 1 秒兜底检查）
+                if (watcher != null) { try { watcher.Dispose(); } catch { } watcher = null; }
+                if (queueWatcher != null) { try { queueWatcher.Dispose(); } catch { } queueWatcher = null; }
+                fileReady = false;
+                ModeWake.WaitOne(1000);
+                continue;
+            }
+            if (!fileReady)
+            {
+                // 刚进文件模式：清旧指令防重放、建队列、挂监听
+                try { Directory.CreateDirectory(QueueDir); } catch { }
+                try { File.WriteAllText(CmdFile, ""); } catch { }
+                try
+                {
+                    watcher = new FileSystemWatcher(AppDir, Path.GetFileName(CmdFile));
+                    watcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName;
+                    watcher.Changed += delegate { wake.Set(); };
+                    watcher.Created += delegate { wake.Set(); };
+                    watcher.Renamed += delegate { wake.Set(); };
+                    watcher.EnableRaisingEvents = true;
+                    queueWatcher = new FileSystemWatcher(QueueDir, "*.cmd");
+                    queueWatcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName;
+                    queueWatcher.Changed += delegate { wake.Set(); };
+                    queueWatcher.Created += delegate { wake.Set(); };
+                    queueWatcher.Renamed += delegate { wake.Set(); };
+                    queueWatcher.EnableRaisingEvents = true;
+                }
+                catch { watcher = null; queueWatcher = null; }
+                fileReady = true;
+            }
             // Sleep until a file changes (or the fallback poll fires).
             // Paused or queue pending: check back sooner so resume is prompt.
             bool pending = PendingQueueFiles().Length > 0;
@@ -1399,8 +1597,8 @@ partial class MuseHelper
             catch (Exception ex) { Log("LOOP error: " + ex.Message); }
         }
     }
-    // ---------- MQTT 可选通道 ----------
-    // 文件通道是兜底，永远可用；MQTT 是可选的快通道：小助手主动外连 broker，
+    // ---------- MQTT 模式通道 ----------
+    // 工作模式二选一：MQTT 模式下小助手主动外连 broker，文件通道完全关闭；
     // 智能体读 %LOCALAPPDATA%\\MuseHelper 里的 muse-helper-mqtt.json 拿到 broker/主题/密钥后发指令。
     // 首次启动自动随机生成主题和密钥并写好配置文件，不用注册账号、不用手动配。
     // 指令和回执都用密钥 AES-CBC 加密 + HMAC-SHA256 签名，公共 broker 上也只是乱码；
@@ -2015,26 +2213,15 @@ partial class MuseHelper
                 return true;
             }
         }
-        if (ProcessedIds == null) ProcessedIds = LoadProcessedIds();
+        if (ProcessedIds == null) ProcessedIds = new HashSet<string>();
         string receipt = ExecuteBatch(plain, "mqtt", ProcessedIds);
         if (receipt == null) return false; // 暂停中，等恢复
+        // MQTT 模式输出与截图都在内存里，随回执一起发回，不写 out/done/shot 文件
         var result = new System.Text.StringBuilder(receipt);
-        try
-        {
-            string outPath = Path.Combine(AppDir, "muse-helper-out.txt");
-            if (File.Exists(outPath))
-                result.Append("\r\n---OUT---\r\n").Append(File.ReadAllText(outPath));
-        }
-        catch { }
-        try
-        {
-            if (plain.IndexOf("capture") >= 0 && File.Exists(ShotFile) &&
-                new FileInfo(ShotFile).Length < 800 * 1024)
-                result.Append("\r\n---SHOT-BASE64---\r\n")
-                      .Append(Convert.ToBase64String(File.ReadAllBytes(ShotFile)));
-        }
-        catch { }
-        try { File.WriteAllText(DoneFile, receipt); } catch { }
+        if (LastOutText != null)
+            result.Append("\r\n---OUT---\r\n").Append(LastOutText);
+        if (LastShotBase64 != null && LastShotBase64.Length < 1100 * 1024)
+            result.Append("\r\n---SHOT-BASE64---\r\n").Append(LastShotBase64);
         client.Publish(cfg.Topic + "/result", MqttEncrypt(result.ToString(), key), false);
         return true;
     }
@@ -2047,9 +2234,25 @@ partial class MuseHelper
             // 消费掉已生效的重启请求（新配置已写入文件，本轮按新配置走）
             MqttRestartEvent.Reset();
             MqttRestartRequested = false;
+            if (WorkMode != "mqtt")
+            {
+                // 文件模式：MQTT 完全断开不监听，等切回 MQTT 模式
+                MqttState = "disabled";
+                MqttLastError = "";
+                WaitMqttRestart(1000);
+                continue;
+            }
+            if (MqttManualOff)
+            {
+                // 手动断开：不自动重连，等用户点「连接 MQTT」
+                MqttState = "manual-off";
+                MqttLastError = "";
+                WaitMqttRestart(1000);
+                continue;
+            }
             MqttConfig cfg = null;
             try { cfg = LoadOrCreateMqttConfig(); } catch { }
-            if (cfg == null || !cfg.Enabled)
+            if (cfg == null)
             {
                 MqttState = "disabled";
                 MqttLastError = "";
@@ -2071,7 +2274,7 @@ partial class MuseHelper
                 else backoffSec = Math.Min(30, backoffSec * 2);
                 continue;
             }
-            backoffSec = 2;
+            var connectedAt = DateTime.UtcNow;
             MqttLastError = "";
             MqttState = "connected";
             Log("MQTT connected " + cfg.Broker + ":" + cfg.Port + " topic=" + cfg.Topic);
@@ -2079,47 +2282,120 @@ partial class MuseHelper
             {
                 client.Subscribe(cfg.Topic + "/cmd");
                 client.Publish(cfg.Topic + "/online", "1", true);
-                var lastPing = DateTime.UtcNow;
+                // 三线程拆分：读线程只收消息入队、心跳线程每 20 秒发 PINGREQ、
+                // 本线程按顺序执行批次。执行慢批次（如 esp32 connect）时心跳不断，
+                // 不再超过 keepalive 60 秒被 broker 踢掉；批次顺序/去重/回执语义不变。
+                var cmdQueue = new Queue<string>();
+                var cmdEvent = new AutoResetEvent(false);
+                var connDead = new ManualResetEvent(false);
+                string deadReason = "";
+                var reader = new Thread(new ThreadStart(delegate
+                {
+                    try
+                    {
+                        while (!MqttRestartRequested)
+                        {
+                            string topic, text;
+                            bool isMsg;
+                            try { isMsg = client.ReadMessage(out topic, out text); }
+                            catch (Exception ex)
+                            {
+                                // 读超时不是断线：心跳线程在保活，继续读
+                                string d = DescribeException(ex);
+                                if (d.IndexOf("timed out") >= 0 || d.IndexOf("10060") >= 0) continue;
+                                throw;
+                            }
+                            if (isMsg && topic == cfg.Topic + "/cmd")
+                            {
+                                lock (cmdQueue)
+                                {
+                                    cmdQueue.Enqueue(text);
+                                    MqttQueueCount = cmdQueue.Count;
+                                }
+                                cmdEvent.Set();
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!MqttRestartRequested)
+                        {
+                            deadReason = DescribeException(ex);
+                            Log("MQTT read failed: " + ex.Message);
+                        }
+                    }
+                    finally { connDead.Set(); cmdEvent.Set(); }
+                }));
+                reader.IsBackground = true;
+                reader.Start();
+                var pinger = new Thread(new ThreadStart(delegate
+                {
+                    while (!MqttRestartRequested && !connDead.WaitOne(0))
+                    {
+                        for (int i = 0; i < 20; i++)
+                        {
+                            if (MqttRestartRequested || connDead.WaitOne(0)) return;
+                            Thread.Sleep(1000);
+                        }
+                        try { client.Ping(); }
+                        catch (Exception ex)
+                        {
+                            if (!MqttRestartRequested)
+                            {
+                                deadReason = DescribeException(ex);
+                                Log("MQTT ping failed: " + ex.Message);
+                            }
+                            connDead.Set();
+                            cmdEvent.Set();
+                            try { client.Close(); } catch { }
+                            return;
+                        }
+                    }
+                }));
+                pinger.IsBackground = true;
+                pinger.Start();
                 string pendingWire = null;
                 bool pendingTsChecked = false;
                 while (!MqttRestartRequested)
                 {
-                    if (pendingWire != null)
+                    if (pendingWire == null)
                     {
-                        if (HandleMqttCommand(pendingWire, cfg, key, client, pendingTsChecked))
+                        lock (cmdQueue)
                         {
-                            pendingWire = null;
-                            pendingTsChecked = false;
+                            if (cmdQueue.Count > 0) pendingWire = cmdQueue.Dequeue();
+                            MqttQueueCount = cmdQueue.Count + (pendingWire != null ? 1 : 0);
                         }
-                        else
+                        if (pendingWire == null)
                         {
-                            pendingTsChecked = true;
-                            Thread.Sleep(500);
-                        }
-                        continue;
-                    }
-                    string topic, text;
-                    bool isMsg;
-                    try { isMsg = client.ReadMessage(out topic, out text); }
-                    catch (Exception ex)
-                    {
-                        // 读超时就发 ping 探活，其他异常断开重连
-                        if (ex.Message.IndexOf("timed out") >= 0 || ex is IOException && DateTime.UtcNow - lastPing > TimeSpan.FromSeconds(40))
-                        {
-                            client.Ping();
-                            lastPing = DateTime.UtcNow;
+                            if (connDead.WaitOne(0)) break;  // 被踢/断线：出去走退避自动重连
+                            cmdEvent.WaitOne(500);
                             continue;
                         }
-                        throw;
                     }
-                    if (DateTime.UtcNow - lastPing > TimeSpan.FromSeconds(30))
+                    bool done;
+                    try { done = HandleMqttCommand(pendingWire, cfg, key, client, pendingTsChecked); }
+                    catch (Exception ex)
                     {
-                        client.Ping();
-                        lastPing = DateTime.UtcNow;
+                        // 回执发布失败等：连接已死，出去自动重连（批次去重防重演）
+                        if (deadReason.Length == 0) deadReason = DescribeException(ex);
+                        Log("MQTT command/receipt failed: " + ex.Message);
+                        break;
                     }
-                    if (isMsg && topic == cfg.Topic + "/cmd")
-                        pendingWire = text;
+                    if (done)
+                    {
+                        pendingWire = null;
+                        pendingTsChecked = false;
+                        lock (cmdQueue) { MqttQueueCount = cmdQueue.Count; }
+                    }
+                    else
+                    {
+                        pendingTsChecked = true;  // 暂停中：心跳线程保活，等恢复再执行
+                        Thread.Sleep(500);
+                    }
                 }
+                try { client.Close(); } catch { }
+                if (!MqttRestartRequested && deadReason.Length > 0)
+                    throw new Exception(deadReason);
             }
             catch (Exception ex)
             {
@@ -2137,7 +2413,14 @@ partial class MuseHelper
             }
             MqttState = MqttRestartRequested ? "restarting" : "disconnected";
             client.Close();
-            if (!MqttRestartRequested && WaitMqttRestart(backoffSec * 1000)) backoffSec = 2;
+            if (!MqttRestartRequested)
+            {
+                // 被踢/断线自动恢复：退避 2→4→8→…→30 秒，不高频 hammer；
+                // 连接稳定超过 60 秒才把退避清零。手动关开关走 MqttManualOff 分支，不自动连。
+                if ((DateTime.UtcNow - connectedAt).TotalSeconds > 60) backoffSec = 2;
+                if (WaitMqttRestart(backoffSec * 1000)) backoffSec = 2;
+                else backoffSec = Math.Min(30, backoffSec * 2);
+            }
         }
     }
 

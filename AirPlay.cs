@@ -1,6 +1,9 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
 
 // 投屏（AirPlay 接收）组件管理：UxPlay 单独下载，不打包进小助手 exe，
 // 约定放在 %LOCALAPPDATA%\MuseHelper\uxplay\uxplay.exe（连同其 DLL 一起）。
@@ -99,14 +102,31 @@ partial class MuseHelper
     // -s 请求的分辨率决定手机发来的画面画布：默认 1920x1080 横屏画布时，竖屏
     // App（抖音等）被塞进横画布中间一条，画面缩小、弹幕看不清。默认请求竖屏
     // 1080x1920，手机画面填满竖窗口，弹幕就是画面的一部分、跟着一起放大滚动。
+    // 2026-12-26 实测日志：同步模式（vsync 默认）依赖 NTP 时钟对齐，日志里
+    // 手机 feedback 持续超时、NTP 包无效，时间戳对不齐时 GStreamer 会丢帧/
+    // 等帧，表现为卡顿+音画不同步。低延迟模式 -vsync no 到帧即播、不丢帧，
+    // 音画都尽快播反而更齐，作默认。-al 是报给手机的音频延迟，默认 0.25，
+    // 之前压到 0.1 音频缓冲太小易 underrun，恢复默认。音频显式 wasapi2sink
+    // 走 Windows 低延迟音频通道。默认 720x1280@30：抖音等竖屏源多为 30fps，
+    // 请求 60 只会让手机多编码、多占带宽，抖动更大。
+    static void AirPlayTuneOnce()
+    {
+        if (ReadConfigValue("airplay_tuned") == "1") return;
+        WriteConfigValue("airplay_sync", "low");
+        WriteConfigValue("airplay_fps", "30");
+        WriteConfigValue("airplay_size", "portrait720");
+        WriteConfigValue("airplay_tuned", "1");
+    }
+
     static string AirPlayArgs(bool hw)
     {
-        string fps = AirPlayCfg("airplay_fps", "60") == "30" ? "30" : "60";
+        AirPlayTuneOnce();
+        string fps = AirPlayCfg("airplay_fps", "30") == "60" ? "60" : "30";
         string sync = AirPlayCfg("airplay_sync", "low") == "sync" ? "" : "-vsync no ";
         string dec = hw ? "-vd d3d11h264dec -vc d3d11convert -vs d3d11videosink " : "-avdec ";
-        string sizeCfg = AirPlayCfg("airplay_size", "portrait");
-        string size = sizeCfg == "landscape" ? "1920x1080" : (sizeCfg == "portrait720" ? "720x1280" : "1080x1920");
-        return dec + sync + "-s " + size + "@" + fps + " -fps " + fps + " -al 0.1 -reset 0";
+        string sizeCfg = AirPlayCfg("airplay_size", "portrait720");
+        string size = sizeCfg == "landscape" ? "1920x1080" : (sizeCfg == "portrait" ? "1080x1920" : "720x1280");
+        return dec + "-as wasapi2sink " + sync + "-s " + size + "@" + fps + " -fps " + fps + " -reset 0";
     }
 
     static bool AirPlayLaunch(string extraArgs)
@@ -168,7 +188,11 @@ partial class MuseHelper
             // auto：硬件解码不可用时退软件解码；hw：只用硬件，失败就报错
             if (!ok && decode != "hw") ok = AirPlayLaunch(AirPlayArgs(false));
         }
-        if (ok) return "投屏已启动，手机屏幕镜像选 " + AirPlayName;
+        if (ok)
+        {
+            DockUxPlayWindowRight();
+            return "投屏已启动，手机屏幕镜像选 " + AirPlayName;
+        }
         string tail = "";
         try
         {
@@ -220,5 +244,77 @@ partial class MuseHelper
             Process.Start("explorer.exe", "\"" + UxPlayDir + "\"");
         }
         catch { }
+    }
+
+    // 投屏窗口默认 420×800，停靠屏幕右边、垂直居中（上下不撑满），
+    // 右边缘留 12px；横屏模式交换为 800×420。屏幕更小时按工作区收缩。
+    // UxPlay 窗口要等手机连上才出现，后台轮询找到后定位，稍后再校正一次
+    // （流开始时 GStreamer 可能按视频尺寸重置窗口）。
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    static IntPtr FindUxPlayWindow()
+    {
+        var pids = new System.Collections.Generic.HashSet<uint>();
+        foreach (var p in UxPlayProcesses())
+        {
+            try { pids.Add((uint)p.Id); } catch { }
+            try { p.Dispose(); } catch { }
+        }
+        if (pids.Count == 0) return IntPtr.Zero;
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h, IntPtr l)
+        {
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            if (pids.Contains(pid) && IsWindowVisible(h)) { found = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    static void PositionUxPlayWindow(IntPtr h)
+    {
+        try
+        {
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            bool landscape = AirPlayCfg("airplay_size", "portrait") == "landscape";
+            int width = landscape ? 800 : 420;
+            int height = landscape ? 420 : 800;
+            if (height > wa.Height - 24) { height = wa.Height - 24; width = landscape ? (int)(height * 800.0 / 420.0) : (int)(height * 420.0 / 800.0); }
+            if (width > wa.Width - 24) { width = wa.Width - 24; height = landscape ? (int)(width * 420.0 / 800.0) : (int)(width * 800.0 / 420.0); }
+            int x = wa.Right - width - 12;
+            int y = wa.Top + (wa.Height - height) / 2;
+            SetWindowPos(h, IntPtr.Zero, x, y, width, height, 0x0004 /*SWP_NOZORDER*/ | 0x0010 /*SWP_NOACTIVATE*/);
+        }
+        catch { }
+    }
+
+    static void DockUxPlayWindowRight()
+    {
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                for (int i = 0; i < 60; i++)
+                {
+                    if (!AirPlayRunning()) return;
+                    IntPtr h = FindUxPlayWindow();
+                    if (h != IntPtr.Zero)
+                    {
+                        PositionUxPlayWindow(h);
+                        System.Threading.Thread.Sleep(2000);
+                        h = FindUxPlayWindow();
+                        if (h != IntPtr.Zero) PositionUxPlayWindow(h);
+                        return;
+                    }
+                    System.Threading.Thread.Sleep(1000);
+                }
+            }
+            catch { }
+        });
     }
 }
