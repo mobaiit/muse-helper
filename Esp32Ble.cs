@@ -320,6 +320,7 @@ partial class MuseHelper
     {
         public ulong Addr;
         public ulong CliAddr;
+        public bool AddrIsCli;   // Addr 是否 CLI 身份（随机静态地址，连接要带地址类型）
         public string Name;
         public short Rssi;
         public bool Paired;
@@ -340,7 +341,11 @@ partial class MuseHelper
     // 同一块板子两个身份地址不同，按名字后缀合并，优先留 CLI 地址（配对走它）。
     static List<Esp32BoardInfo> Esp32ScanBoards(int timeoutMs)
     {
-        var found = new Dictionary<string, Esp32BoardInfo>();
+        // 先按地址收集：广播包带服务 UUID、scan response 带名字，WinRT 是两个
+        // Received 事件，旧版按名字合并会把同一身份拆成两条（一条没名字显示
+        // "ESP32 Agent"、一条带后缀），还会把 CLI 的 scan response 误记成 App 地址。
+        var byAddr = new Dictionary<ulong, Esp32BoardInfo>();
+        var cliSvc = new Dictionary<ulong, bool>();
         string scanErr = null;
         var watcher = new BluetoothLEAdvertisementWatcher();
         watcher.ScanningMode = BluetoothLEScanningMode.Active;
@@ -358,11 +363,40 @@ partial class MuseHelper
             string name = e.Advertisement.LocalName ?? "";
             bool nameHit = name.IndexOf("ESP32 Agent", StringComparison.OrdinalIgnoreCase) >= 0;
             if (!isCli && !nameHit) return;
-            string display = name.StartsWith("CLI ") ? name.Substring(4) : name;
-            // 合并键：名字后缀（板子四位码）；没名字时用地址
-            string key = display.Length > 0 ? display : Esp32AddrKey(e.BluetoothAddress);
-            lock (found)
+            lock (byAddr)
             {
+                Esp32BoardInfo info;
+                if (!byAddr.TryGetValue(e.BluetoothAddress, out info))
+                {
+                    info = new Esp32BoardInfo();
+                    info.Addr = e.BluetoothAddress;
+                    info.Rssi = short.MinValue;
+                    byAddr[e.BluetoothAddress] = info;
+                }
+                if (e.RawSignalStrengthInDBm >= info.Rssi) info.Rssi = e.RawSignalStrengthInDBm;
+                if (name.Length > 0) info.Name = name;
+                if (isCli) cliSvc[e.BluetoothAddress] = true;
+            }
+        };
+        watcher.Start();
+        try { Thread.Sleep(timeoutMs); }
+        finally { try { watcher.Stop(); } catch { } }
+        if (byAddr.Count == 0 && scanErr != null)
+            throw new Exception("蓝牙扫描被系统停了（" + scanErr + "），确认电脑蓝牙开着");
+        // 再按名字后缀合并同一块板子的两个身份，优先留 CLI 地址（配对走它）；
+        // 名字以 "CLI " 开头或广播了 CLI 服务的都是 CLI 身份。
+        var found = new Dictionary<string, Esp32BoardInfo>();
+        lock (byAddr)
+        {
+            foreach (var raw in byAddr.Values)
+            {
+                string rawName = raw.Name ?? "";
+                bool isCli = cliSvc.ContainsKey(raw.Addr) || rawName.StartsWith("CLI ");
+                // 合并键用后缀（去掉 CLI 前缀），但显示名保留完整电脑入口名
+                // "CLI ESP32 Agent XXXX"，不剥前缀，免得和手机入口同名搞混。
+                string suffix = rawName.StartsWith("CLI ") ? rawName.Substring(4) : rawName;
+                string display = suffix.Length > 0 ? "CLI " + suffix : "";
+                string key = suffix.Length > 0 ? suffix : Esp32AddrKey(raw.Addr);
                 Esp32BoardInfo info;
                 if (!found.TryGetValue(key, out info))
                 {
@@ -370,30 +404,24 @@ partial class MuseHelper
                     info.Rssi = short.MinValue;
                     found[key] = info;
                 }
-                if (e.RawSignalStrengthInDBm >= info.Rssi) info.Rssi = e.RawSignalStrengthInDBm;
+                if (raw.Rssi >= info.Rssi) info.Rssi = raw.Rssi;
                 if (display.Length > 0) info.Name = display;
-                // CLI 地址优先；还没有地址时先记 App 的，扫到 CLI 再换
-                if (isCli) { info.Addr = e.BluetoothAddress; info.CliAddr = e.BluetoothAddress; }
-                else if (info.Addr == 0) info.Addr = e.BluetoothAddress;
-            }
-        };
-        watcher.Start();
-        try { Thread.Sleep(timeoutMs); }
-        finally { try { watcher.Stop(); } catch { } }
-        if (found.Count == 0 && scanErr != null)
-            throw new Exception("蓝牙扫描被系统停了（" + scanErr + "），确认电脑蓝牙开着");
-        var state = Esp32LoadState();
-        var list = new List<Esp32BoardInfo>();
-        lock (found)
-        {
-            foreach (var info in found.Values)
-            {
-                if (string.IsNullOrEmpty(info.Name)) info.Name = "ESP32 Agent";
-                info.Paired = Esp32IsPaired(state, info.Addr);
-                list.Add(info);
+                if (isCli) { info.Addr = raw.Addr; info.CliAddr = raw.Addr; info.AddrIsCli = true; }
+                else if (info.Addr == 0) { info.Addr = raw.Addr; info.AddrIsCli = false; }
             }
         }
+        var state = Esp32LoadState();
+        var list = new List<Esp32BoardInfo>();
+        foreach (var info in found.Values)
+        {
+            if (string.IsNullOrEmpty(info.Name)) info.Name = "CLI ESP32 Agent";
+            info.Paired = Esp32IsPaired(state, info.Addr);
+            list.Add(info);
+        }
         list.Sort(delegate(Esp32BoardInfo a, Esp32BoardInfo b) { return b.Rssi.CompareTo(a.Rssi); });
+        Log("esp32 scan: " + list.Count + " board(s)" +
+            (list.Count > 0 ? " [" + string.Join(", ", list.ConvertAll(
+                delegate(Esp32BoardInfo b) { return b.Name + " " + b.Rssi + "dBm" + (b.Paired ? " paired" : ""); }).ToArray()) + "]" : ""));
         return list;
     }
 
@@ -427,10 +455,11 @@ partial class MuseHelper
                 return b.CliAddr;
         }
         if (boards.Count == 1 && boards[0].CliAddr != 0) return boards[0].CliAddr;
-        return addr;
+        return 0;
     }
 
-    static ulong Esp32ConnectToLocked(ulong addr, string name)
+    static ulong Esp32ConnectToLocked(ulong addr, string name) { return Esp32ConnectToLocked(addr, name, true); }
+    static ulong Esp32ConnectToLocked(ulong addr, string name, bool addrIsCli)
     {
         Esp32DisconnectLocked();
         Esp32BoardName = name ?? "";
@@ -439,7 +468,10 @@ partial class MuseHelper
         {
             try
             {
-                var dev = BluetoothLEDevice.FromBluetoothAddressAsync(addr).AsTask().Result;
+                // CLI 身份是随机静态地址、App 身份是公开地址：不带地址类型时
+                // Windows 对随机地址常常连不上，GATT 查询直接报 Unreachable。
+                var dev = BluetoothLEDevice.FromBluetoothAddressAsync(addr,
+                    addrIsCli ? BluetoothAddressType.Random : BluetoothAddressType.Public).AsTask().Result;
                 if (dev == null) throw new Exception("蓝牙连接失败");
                 for (int i = 0; i < 50 && dev.ConnectionStatus != BluetoothConnectionStatus.Connected; i++)
                     Thread.Sleep(100);
@@ -476,11 +508,12 @@ partial class MuseHelper
                 Esp32BoardName = name ?? "";
                 if (attempt == 2) break;
                 ulong cli = Esp32ResolveCliAddr(addr, name);
-                if (cli != addr) addr = cli;
+                if (cli != 0 && cli != addr) { addr = cli; addrIsCli = true; }
+                else if (cli != 0) addrIsCli = true;
                 else Thread.Sleep(1000);
             }
         }
-        throw new Exception(lastErr + "，已重试 3 次（确认板子配对窗开着、离电脑近一点）");
+        throw new Exception(lastErr + "，已重试 3 次（确认板子屏幕「配对电脑」窗开着、离电脑近一点）");
     }
 
     static void Esp32WriteLocked(byte[] frame)
@@ -502,7 +535,12 @@ partial class MuseHelper
             byte[] frame;
             if (!Esp32Inbox.TryTake(out frame, left)) throw new Exception("等板子回复超时");
             if (frame.Length > 0 && frame[0] == 0xE0)
-                throw new Exception("板子拒绝：" + Encoding.ASCII.GetString(frame, 1, frame.Length - 1));
+            {
+                string why = Encoding.ASCII.GetString(frame, 1, frame.Length - 1);
+                if (why.IndexOf("pairing window closed") >= 0)
+                    throw new Exception("板子配对窗没开：先点板子屏幕「配对电脑」，看到倒计时再点配对连接");
+                throw new Exception("板子拒绝：" + why);
+            }
             if (frame.Length > 0 && frame[0] == wantType)
             {
                 var body = new byte[frame.Length - 1];
@@ -581,7 +619,7 @@ partial class MuseHelper
             Esp32SaveState(state);
             return;
         }
-        throw new Exception("这块板子还没配对：先点它屏幕「配对」，再点配对连接");
+        throw new Exception("这台电脑还没和板子配对：先点板子屏幕「配对电脑」开窗，再点「配对连接选中板子」");
     }
 
     static string Esp32FinishConnectLocked()
@@ -591,21 +629,36 @@ partial class MuseHelper
         return reply;
     }
 
+    static bool Esp32HasRecord(ulong addr)
+    {
+        var state = Esp32LoadState();
+        string prefix = "board." + Esp32AddrKey(addr) + ".";
+        return (state.ContainsKey(prefix + "client_id") && state.ContainsKey(prefix + "key")) ||
+               (state.ContainsKey("client_id") && state.ContainsKey("key"));
+    }
+
     // 配对连接用户选中的那块
-    static string Esp32PairAndConnectBoard(ulong addr, string name)
+    static string Esp32PairAndConnectBoard(Esp32BoardInfo b) { return Esp32PairAndConnectBoard(b.Addr, b.Name, b.AddrIsCli); }
+    static string Esp32PairAndConnectBoard(ulong addr, string name) { return Esp32PairAndConnectBoard(addr, name, true); }
+    static string Esp32PairAndConnectBoard(ulong addr, string name, bool addrIsCli)
     {
         lock (Esp32Lock)
         {
             try
             {
+                Log("esp32 pair-connect start: " + name);
                 Esp32StateText = "连接中";
-                addr = Esp32ConnectToLocked(addr, name);
+                addr = Esp32ConnectToLocked(addr, name, addrIsCli);
+                Log("esp32 gatt connected, sending pair frame: " + name);
                 Esp32PairLocked(addr, name);
                 Esp32HelloRememberedLocked(addr, name);
-                return "配对连接成功（" + name + "，ping -> " + Esp32FinishConnectLocked() + "）";
+                string ok = "配对连接成功（" + name + "，ping -> " + Esp32FinishConnectLocked() + "）";
+                Log("esp32 pair-connect ok: " + name);
+                return ok;
             }
             catch (Exception ex)
             {
+                Log("esp32 pair-connect failed: " + name + " - " + ex.Message);
                 Esp32DisconnectLocked();
                 Esp32StateText = "连接失败：" + ex.Message;
                 throw;
@@ -614,19 +667,32 @@ partial class MuseHelper
     }
 
     // 连接用户选中的那块（已配对的直接连）
-    static string Esp32ConnectBoard(ulong addr, string name)
+    static string Esp32ConnectBoard(Esp32BoardInfo b) { return Esp32ConnectBoard(b.Addr, b.Name, b.AddrIsCli); }
+    static string Esp32ConnectBoard(ulong addr, string name) { return Esp32ConnectBoard(addr, name, true); }
+    static string Esp32ConnectBoard(ulong addr, string name, bool addrIsCli)
     {
         lock (Esp32Lock)
         {
             try
             {
+                Log("esp32 connect start: " + name);
                 Esp32StateText = "连接中";
-                addr = Esp32ConnectToLocked(addr, name);
+                addr = Esp32ConnectToLocked(addr, name, addrIsCli);
+                if (!Esp32HasRecord(addr))
+                {
+                    // 本地没配对记录就别抛误导错误：直接转配对流程发配对帧
+                    // （板子屏幕「配对电脑」窗需开着，没开板子会明确拒绝）。
+                    Log("esp32 connect: no local record, auto-pairing: " + name);
+                    Esp32PairLocked(addr, name);
+                }
                 Esp32HelloRememberedLocked(addr, name);
-                return "连接成功（" + name + "，ping -> " + Esp32FinishConnectLocked() + "）";
+                string ok = "连接成功（" + name + "，ping -> " + Esp32FinishConnectLocked() + "）";
+                Log("esp32 connect ok: " + name);
+                return ok;
             }
             catch (Exception ex)
             {
+                Log("esp32 connect failed: " + name + " - " + ex.Message);
                 Esp32DisconnectLocked();
                 Esp32StateText = "连接失败：" + ex.Message;
                 throw;
@@ -659,7 +725,7 @@ partial class MuseHelper
     static string Esp32PairAndConnect(string namePart)
     {
         var b = Esp32FindBoard(namePart);
-        return Esp32PairAndConnectBoard(b.Addr, b.Name);
+        return Esp32PairAndConnectBoard(b);
     }
 
     // 用已保存的配对直接连接：优先上次选中的那块
@@ -674,7 +740,7 @@ partial class MuseHelper
         if (!string.IsNullOrEmpty(namePart))
         {
             var b = Esp32FindBoard(namePart);
-            return Esp32ConnectBoard(b.Addr, b.Name);
+            return Esp32ConnectBoard(b);
         }
         var state = Esp32LoadState();
         string sel;
@@ -688,7 +754,7 @@ partial class MuseHelper
         }
         // 还没选过：扫一遍，只有一块就连它，多块让用户选
         var board = Esp32FindBoard("");
-        return Esp32ConnectBoard(board.Addr, board.Name);
+        return Esp32ConnectBoard(board);
     }
 
     static string Esp32CmdLocked(string command, int timeoutMs)

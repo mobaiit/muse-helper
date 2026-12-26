@@ -4,6 +4,10 @@
 
 单文件 exe 约 129 KB，托盘常驻，常驻内存几十 MB，空闲 CPU 占用可忽略。双击托盘打开主窗口，日常自启安静进托盘不弹窗。
 
+**v1.3.2**：ESP32 电脑入口与手机入口分清——列表显示完整 `CLI ESP32 Agent XXXX`（电脑入口）并合并双身份为一条；本地无配对记录时「连接」自动转配对发配对帧，不再误导报错；界面 ESP32 操作写日志。配对前点板子屏幕「配对电脑」（新固件双入口，配对电脑不踢手机）。投屏默认竖屏填满 1080x1920、GPU 色彩转换，投屏页可切画面模式。
+
+**v1.3.1**：修复 ESP32 扫描/连接与投屏卡顿断线，加投屏设置。
+
 **v1.3.0**：ESP32 页改多板子流程——先扫描附近板子列表（名字/信号/是否已配对），选中哪块再配对连接，已配对的逐块记住、上次选中的自动连；指令加 `esp32 scan`、`esp32 pair/connect <名字片段>`。投屏组件包补齐 GStreamer level 等插件（之前缺 level 导致启动后退出、手机搜不到），更新后需在投屏页重新一键安装组件。
 
 **v1.2.9**：修复投屏组件缺 libgomp-1.dll 导致 libav 插件加载失败、启动即退出；启动日志落盘、自动放行防火墙。
@@ -43,7 +47,7 @@
 - `type 文本` 粘贴输入，`key 键名` 按键（如 `key ENTER`、`key ^v`）
 - `capture` 全屏截图，`capture x y 宽 高` 区域截图
 - `ps <命令>` 管理员 PowerShell，`status` 查版本和状态，`sleep 毫秒` 等待
-- `esp32 pair|connect|disconnect|status` 板子蓝牙配对/连接/断开/状态；`esp32 ping|home|move 200 0|click` 直接给板子发 HID 指令，结果写 `muse-helper-out.txt`（配对前先点板子屏幕「配对」开窗）
+- `esp32 pair|connect|disconnect|status` 板子蓝牙配对/连接/断开/状态；`esp32 ping|home|move 200 0|click` 直接给板子发 HID 指令，结果写 `muse-helper-out.txt`（配对前先点板子屏幕「配对电脑」开窗）
 
 每条指令的成败、耗时、失败原因写进 `muse-helper-done.txt` 和操作日志 `muse-helper-log.txt`，一条失败不拖垮整批。典型用法：截图认界面，算坐标，发点击和输入，再截图验证，一轮一轮推进，坐标不能按旧界面盲点。
 

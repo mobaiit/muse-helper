@@ -1180,7 +1180,7 @@ partial class MuseHelper
 
 
         // ================= ESP32 页 =================
-        addHeader(pageEsp32, "ESP32 板子", "先扫描，选中哪块再配对连接。已配对的会记住。");
+        addHeader(pageEsp32, "ESP32 板子", "电脑连 CLI 入口：先点板子屏幕「配对电脑」开窗，再扫描选中配对连接。");
         var esp32Card = new CardPanel();
         esp32Card.Location = new Point(28, 68);
         esp32Card.Size = new Size(innerW, 430);
@@ -1191,7 +1191,7 @@ partial class MuseHelper
         var lblEsp32Result = UiEllipsisLabel("", UiTheme.Body, UiTheme.SubText, 22, 92, innerW - 44);
         esp32Card.Controls.Add(lblEsp32Result);
 
-        esp32Card.Controls.Add(UiLabel("附近的板子（名字 · 信号 · 是否已配对）", UiTheme.Small, UiTheme.Muted, 22, 128, true));
+        esp32Card.Controls.Add(UiLabel("附近的板子（CLI 名字 · 信号 · 是否已配对）", UiTheme.Small, UiTheme.Muted, 22, 128, true));
         var esp32List = new ListBox();
         esp32List.Location = new Point(22, 154);
         esp32List.Size = new Size(innerW - 44, 150);
@@ -1206,8 +1206,10 @@ partial class MuseHelper
             var th = new Thread(new ThreadStart(delegate
             {
                 string msg;
+                Log("esp32 ui: " + busy);
                 try { msg = work(); }
                 catch (Exception ex) { msg = "失败：" + ex.Message; }
+                Log("esp32 ui result: " + msg);
                 try
                 {
                     form.BeginInvoke(new Action(delegate
@@ -1229,7 +1231,7 @@ partial class MuseHelper
             {
                 List<Esp32BoardInfo> boards = null;
                 string err = null;
-                try { boards = Esp32ScanBoards(6000); }
+                try { boards = Esp32ScanBoards(10000); }
                 catch (Exception ex) { err = ex.Message; }
                 try
                 {
@@ -1241,7 +1243,7 @@ partial class MuseHelper
                         foreach (var b in boards)
                         {
                             esp32Boards.Add(b);
-                            esp32List.Items.Add(b.Name + "    信号 " + b.Rssi + " dBm    " +
+                            esp32List.Items.Add(b.Name + "（电脑入口）    信号 " + b.Rssi + " dBm    " +
                                 (b.Paired ? "已配对" : "未配对"));
                         }
                         if (esp32List.Items.Count > 0) esp32List.SelectedIndex = 0;
@@ -1280,8 +1282,8 @@ partial class MuseHelper
         {
             var b = esp32Selected();
             if (b == null) { lblEsp32Result.Text = "先点「扫描板子」，选中一块再配对"; return; }
-            esp32Run("配对连接 " + b.Name + " 中…（先点它屏幕「配对」开窗）",
-                delegate { return Esp32PairAndConnectBoard(b.Addr, b.Name); });
+            esp32Run("配对连接 " + b.Name + " 中…（先点它屏幕「配对电脑」开窗）",
+                delegate { return Esp32PairAndConnectBoard(b); });
         };
         esp32Card.Controls.Add(esp32PairBtn);
 
@@ -1295,7 +1297,7 @@ partial class MuseHelper
             var b = esp32Selected();
             if (b == null) { lblEsp32Result.Text = "先点「扫描板子」，选中一块再连接"; return; }
             esp32Run("连接 " + b.Name + " 中…",
-                delegate { return Esp32ConnectBoard(b.Addr, b.Name); });
+                delegate { return Esp32ConnectBoard(b); });
         };
         esp32Card.Controls.Add(esp32ConnectBtn);
 
@@ -1328,10 +1330,10 @@ partial class MuseHelper
             var b = esp32Selected();
             if (b == null) return;
             if (b.Paired)
-                esp32Run("连接 " + b.Name + " 中…", delegate { return Esp32ConnectBoard(b.Addr, b.Name); });
+                esp32Run("连接 " + b.Name + " 中…", delegate { return Esp32ConnectBoard(b); });
             else
-                esp32Run("配对连接 " + b.Name + " 中…（先点它屏幕「配对」开窗）",
-                    delegate { return Esp32PairAndConnectBoard(b.Addr, b.Name); });
+                esp32Run("配对连接 " + b.Name + " 中…（先点它屏幕「配对电脑」开窗）",
+                    delegate { return Esp32PairAndConnectBoard(b); });
         };
 
         pageEsp32.Controls.Add(UiLabel(
@@ -1461,6 +1463,15 @@ partial class MuseHelper
         {
             WriteConfigValue("airplay_fps", cbFps.SelectedIndex == 1 ? "30" : "60");
             lblAirResult.Text = "帧率已保存，下次启动投屏生效";
+        };
+
+        var cbSize = airCfgCombo("画面模式", new string[] { "竖屏填满（推荐）", "竖屏流畅 720p", "横屏 1080p" }, "airplay_size", 742);
+        string sizeCfg = AirPlayCfg("airplay_size", "portrait");
+        cbSize.SelectedIndex = sizeCfg == "landscape" ? 2 : (sizeCfg == "portrait720" ? 1 : 0);
+        cbSize.SelectedIndexChanged += delegate
+        {
+            WriteConfigValue("airplay_size", cbSize.SelectedIndex == 2 ? "landscape" : (cbSize.SelectedIndex == 1 ? "portrait720" : "portrait"));
+            lblAirResult.Text = "画面模式已保存，下次启动投屏生效";
         };
 
         var lblAirGuide = UiLabel(AirPlayGuideText(), UiTheme.Body, UiTheme.SubText, 28, 478, false);
