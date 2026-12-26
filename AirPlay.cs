@@ -9,7 +9,7 @@ partial class MuseHelper
 {
     static string UxPlayDir { get { return Path.Combine(AppDir, "uxplay"); } }
     static string UxPlayExe { get { return Path.Combine(UxPlayDir, "uxplay.exe"); } }
-    const string UxPlayDownloadUrl = "https://github.com/FDH2/UxPlay";
+    const string UxPlayDownloadUrl = "https://github.com/mobaiit/muse-helper/releases/download/v1.2.8/uxplay-win64.zip";
     const string AirPlayName = "Muse-AirPlay";
 
     static bool UxPlayInstalled()
@@ -38,23 +38,62 @@ partial class MuseHelper
 
     static string AirPlayGuideText()
     {
-        return "投屏组件（UxPlay）单独下载，不打包在小助手里。\r\n" +
-            "1. 点「打开下载页」到 UxPlay 官方仓库获取 Windows 版组件包；\r\n" +
-            "2. 解压后把整个文件夹内容放进 " + UxPlayDir + "（里面要有 uxplay.exe）；\r\n" +
-            "3. 回到这里点「启动投屏」，手机控制中心 → 屏幕镜像 → 选 " + AirPlayName + "。\r\n" +
-            "手机和电脑要在同一个 Wi-Fi。";
+        return "投屏组件（UxPlay）不打包在小助手里，点「一键安装投屏组件」自动下载安装。\r\n" +
+            "装完点「启动投屏」，手机控制中心 → 屏幕镜像 → 选 " + AirPlayName + "。\r\n" +
+            "手机和电脑要在同一个 Wi-Fi。组件为 GPL-3.0 开源软件，许可证随组件包附带。";
+    }
+
+    // 一键安装：自动下载组件包、解压到 UxPlayDir。progress 回调 0-100（-1=解压中）。
+    static string AirPlayInstall(Action<int> progress)
+    {
+        if (AirPlayRunning()) return "投屏运行中，先停止再安装/更新组件";
+        string zip = Path.Combine(AppDir, "uxplay-win64.zip");
+        try
+        {
+            System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+            using (var wc = new System.Net.WebClient())
+            {
+                wc.Headers.Add("User-Agent", "MuseHelper");
+                var done = new System.Threading.ManualResetEvent(false);
+                Exception err = null;
+                wc.DownloadProgressChanged += delegate(object o, System.Net.DownloadProgressChangedEventArgs e)
+                { if (progress != null) progress(e.ProgressPercentage); };
+                wc.DownloadFileCompleted += delegate(object o, System.ComponentModel.AsyncCompletedEventArgs e)
+                { err = e.Error; done.Set(); };
+                wc.DownloadFileAsync(new Uri(UxPlayDownloadUrl), zip);
+                done.WaitOne();
+                if (err != null) return "下载失败：" + err.Message;
+            }
+            if (progress != null) progress(-1);
+            Directory.CreateDirectory(UxPlayDir);
+            var psi = new ProcessStartInfo();
+            psi.FileName = "tar.exe";
+            psi.Arguments = "-xf \"" + zip + "\" -C \"" + UxPlayDir + "\"";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            using (var pr = Process.Start(psi)) { pr.WaitForExit(); if (pr.ExitCode != 0) return "解压失败（tar 退出码 " + pr.ExitCode + "）"; }
+            try { File.Delete(zip); } catch { }
+            return UxPlayInstalled() ? "投屏组件安装完成，点「启动投屏」即可" : "解压完成但没找到 uxplay.exe，组件包可能不完整";
+        }
+        catch (Exception ex) { return "安装失败：" + ex.Message; }
     }
 
     static string AirPlayStart()
     {
         if (!UxPlayInstalled())
-            return "未安装投屏组件。把 UxPlay 组件放进 " + UxPlayDir + " 后再启动（下载：" + UxPlayDownloadUrl + "）";
+            return "未安装投屏组件，点「一键安装投屏组件」自动下载安装";
         if (AirPlayRunning()) return "投屏已在运行（" + AirPlayName + "）";
         var psi = new ProcessStartInfo();
         psi.FileName = UxPlayExe;
         psi.Arguments = "-n " + AirPlayName + " -nh";
         psi.WorkingDirectory = UxPlayDir;
-        psi.UseShellExecute = true;
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        string plug = Path.Combine(UxPlayDir, "lib\\gstreamer-1.0");
+        if (Directory.Exists(plug)) psi.EnvironmentVariables["GST_PLUGIN_PATH"] = plug;
+        string scanner = Path.Combine(UxPlayDir, "libexec\\gstreamer-1.0\\gst-plugin-scanner.exe");
+        if (File.Exists(scanner)) psi.EnvironmentVariables["GST_PLUGIN_SCANNER"] = scanner;
+        psi.EnvironmentVariables["GST_REGISTRY"] = Path.Combine(UxPlayDir, "gst-registry.bin");
         Process.Start(psi);
         System.Threading.Thread.Sleep(800);
         return AirPlayRunning()
