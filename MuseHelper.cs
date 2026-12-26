@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.2.9.0")]
-[assembly: AssemblyFileVersion("1.2.9.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 partial class MuseHelper
 {
@@ -235,7 +235,7 @@ partial class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.2.9";
+    const string Version = "1.3.0";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -1149,11 +1149,15 @@ partial class MuseHelper
         }
         else if (p[0] == "esp32" && p.Length >= 2)
         {
-            // esp32 pair|connect|disconnect|status，或直接发板子指令：esp32 ping / home / move 200 0 / click
+            // esp32 scan|pair [名字片段]|connect [名字片段]|disconnect|status，
+            // 或直接发板子指令：esp32 ping / home / move 200 0 / click
             string sub = t.Substring(6).Trim();
             string result;
-            if (sub == "pair") result = Esp32PairAndConnect();
-            else if (sub == "connect") result = Esp32Connect();
+            if (sub == "scan") result = Esp32ScanText();
+            else if (sub == "pair" || sub.StartsWith("pair "))
+                result = Esp32PairAndConnect(sub.Length > 4 ? sub.Substring(5).Trim() : "");
+            else if (sub == "connect" || sub.StartsWith("connect "))
+                result = Esp32Connect(sub.Length > 7 ? sub.Substring(8).Trim() : "");
             else if (sub == "disconnect") { Esp32Disconnect(); result = "已断开"; }
             else if (sub == "status") result = Esp32StatusLine();
             else result = Esp32Command(sub);
