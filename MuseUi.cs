@@ -1180,16 +1180,25 @@ partial class MuseHelper
 
 
         // ================= ESP32 页 =================
-        addHeader(pageEsp32, "ESP32 板子", "蓝牙直连板子，不经 esp32agent。配对前先点板子屏幕「配对」。");
+        addHeader(pageEsp32, "ESP32 板子", "先扫描，选中哪块再配对连接。已配对的会记住。");
         var esp32Card = new CardPanel();
         esp32Card.Location = new Point(28, 68);
-        esp32Card.Size = new Size(innerW, 220);
+        esp32Card.Size = new Size(innerW, 430);
         pageEsp32.Controls.Add(esp32Card);
         esp32Card.Controls.Add(UiLabel("连接状态", UiTheme.Small, UiTheme.Muted, 22, 20, true));
         var lblEsp32State = UiEllipsisLabel(Esp32StatusLine(), UiTheme.H2, UiTheme.Text, 22, 46, innerW - 44);
         esp32Card.Controls.Add(lblEsp32State);
         var lblEsp32Result = UiEllipsisLabel("", UiTheme.Body, UiTheme.SubText, 22, 92, innerW - 44);
         esp32Card.Controls.Add(lblEsp32Result);
+
+        esp32Card.Controls.Add(UiLabel("附近的板子（名字 · 信号 · 是否已配对）", UiTheme.Small, UiTheme.Muted, 22, 128, true));
+        var esp32List = new ListBox();
+        esp32List.Location = new Point(22, 154);
+        esp32List.Size = new Size(innerW - 44, 150);
+        esp32List.Font = UiTheme.Body;
+        esp32List.BorderStyle = BorderStyle.FixedSingle;
+        esp32Card.Controls.Add(esp32List);
+        var esp32Boards = new List<Esp32BoardInfo>();
 
         Action<string, Func<string>> esp32Run = delegate(string busy, Func<string> work)
         {
@@ -1213,32 +1222,87 @@ partial class MuseHelper
             th.Start();
         };
 
+        Action esp32ScanUi = delegate
+        {
+            lblEsp32Result.Text = "扫描中…";
+            var th = new Thread(new ThreadStart(delegate
+            {
+                List<Esp32BoardInfo> boards = null;
+                string err = null;
+                try { boards = Esp32ScanBoards(6000); }
+                catch (Exception ex) { err = ex.Message; }
+                try
+                {
+                    form.BeginInvoke(new Action(delegate
+                    {
+                        esp32Boards.Clear();
+                        esp32List.Items.Clear();
+                        if (err != null) { lblEsp32Result.Text = "扫描失败：" + err; return; }
+                        foreach (var b in boards)
+                        {
+                            esp32Boards.Add(b);
+                            esp32List.Items.Add(b.Name + "    信号 " + b.Rssi + " dBm    " +
+                                (b.Paired ? "已配对" : "未配对"));
+                        }
+                        if (esp32List.Items.Count > 0) esp32List.SelectedIndex = 0;
+                        lblEsp32Result.Text = boards.Count == 0
+                            ? "没扫到板子（确认板子通电、电脑蓝牙开着）"
+                            : "扫到 " + boards.Count + " 块，选中一块再配对连接";
+                        lblEsp32State.Text = Esp32StatusLine();
+                    }));
+                }
+                catch { }
+            }));
+            th.IsBackground = true;
+            th.Start();
+        };
+
+        Func<Esp32BoardInfo> esp32Selected = delegate
+        {
+            int i = esp32List.SelectedIndex;
+            return (i >= 0 && i < esp32Boards.Count) ? esp32Boards[i] : null;
+        };
+
+        var esp32ScanBtn = new ModernButton();
+        esp32ScanBtn.Kind = ButtonKind.Secondary;
+        esp32ScanBtn.Text = "扫描板子";
+        esp32ScanBtn.Location = new Point(22, 320);
+        esp32ScanBtn.Size = new Size(130, 42);
+        esp32ScanBtn.Click += delegate { esp32ScanUi(); };
+        esp32Card.Controls.Add(esp32ScanBtn);
+
         var esp32PairBtn = new ModernButton();
         esp32PairBtn.Kind = ButtonKind.Primary;
-        esp32PairBtn.Text = "一键配对连接";
-        esp32PairBtn.Location = new Point(22, 140);
-        esp32PairBtn.Size = new Size(170, 42);
+        esp32PairBtn.Text = "配对连接选中板子";
+        esp32PairBtn.Location = new Point(166, 320);
+        esp32PairBtn.Size = new Size(200, 42);
         esp32PairBtn.Click += delegate
         {
-            esp32Run("配对连接中…（板子配对窗要开着）", delegate { return Esp32PairAndConnect(); });
+            var b = esp32Selected();
+            if (b == null) { lblEsp32Result.Text = "先点「扫描板子」，选中一块再配对"; return; }
+            esp32Run("配对连接 " + b.Name + " 中…（先点它屏幕「配对」开窗）",
+                delegate { return Esp32PairAndConnectBoard(b.Addr, b.Name); });
         };
         esp32Card.Controls.Add(esp32PairBtn);
 
         var esp32ConnectBtn = new ModernButton();
         esp32ConnectBtn.Kind = ButtonKind.Secondary;
-        esp32ConnectBtn.Text = "连接";
-        esp32ConnectBtn.Location = new Point(206, 140);
-        esp32ConnectBtn.Size = new Size(110, 42);
+        esp32ConnectBtn.Text = "连接选中板子";
+        esp32ConnectBtn.Location = new Point(380, 320);
+        esp32ConnectBtn.Size = new Size(170, 42);
         esp32ConnectBtn.Click += delegate
         {
-            esp32Run("连接中…", delegate { return Esp32Connect(); });
+            var b = esp32Selected();
+            if (b == null) { lblEsp32Result.Text = "先点「扫描板子」，选中一块再连接"; return; }
+            esp32Run("连接 " + b.Name + " 中…",
+                delegate { return Esp32ConnectBoard(b.Addr, b.Name); });
         };
         esp32Card.Controls.Add(esp32ConnectBtn);
 
         var esp32PingBtn = new ModernButton();
         esp32PingBtn.Kind = ButtonKind.Secondary;
         esp32PingBtn.Text = "测试 ping";
-        esp32PingBtn.Location = new Point(330, 140);
+        esp32PingBtn.Location = new Point(564, 320);
         esp32PingBtn.Size = new Size(130, 42);
         esp32PingBtn.Click += delegate
         {
@@ -1249,7 +1313,7 @@ partial class MuseHelper
         var esp32DiscBtn = new ModernButton();
         esp32DiscBtn.Kind = ButtonKind.Secondary;
         esp32DiscBtn.Text = "断开";
-        esp32DiscBtn.Location = new Point(474, 140);
+        esp32DiscBtn.Location = new Point(708, 320);
         esp32DiscBtn.Size = new Size(110, 42);
         esp32DiscBtn.Click += delegate
         {
@@ -1259,9 +1323,20 @@ partial class MuseHelper
         };
         esp32Card.Controls.Add(esp32DiscBtn);
 
+        esp32List.DoubleClick += delegate
+        {
+            var b = esp32Selected();
+            if (b == null) return;
+            if (b.Paired)
+                esp32Run("连接 " + b.Name + " 中…", delegate { return Esp32ConnectBoard(b.Addr, b.Name); });
+            else
+                esp32Run("配对连接 " + b.Name + " 中…（先点它屏幕「配对」开窗）",
+                    delegate { return Esp32PairAndConnectBoard(b.Addr, b.Name); });
+        };
+
         pageEsp32.Controls.Add(UiLabel(
-            "指令通道也能发：esp32 pair / connect / ping / home / move 200 0 / click，结果写 muse-helper-out.txt。",
-            UiTheme.Small, UiTheme.Muted, 28, 308, true));
+            "指令通道也能发：esp32 scan / pair <名字片段> / connect <名字片段> / ping / home / move 200 0 / click，结果写 muse-helper-out.txt。",
+            UiTheme.Small, UiTheme.Muted, 28, 518, true));
 
         // ================= 投屏页 =================
         addHeader(pageAirPlay, "投屏", "手机 AirPlay 镜像到电脑。组件单独下载，小助手负责检测和启停。");
