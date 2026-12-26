@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.3.4.0")]
-[assembly: AssemblyFileVersion("1.3.4.0")]
+[assembly: AssemblyVersion("1.3.5.0")]
+[assembly: AssemblyFileVersion("1.3.5.0")]
 
 partial class MuseHelper
 {
@@ -235,7 +235,7 @@ partial class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.3.4";
+    const string Version = "1.3.5";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -459,7 +459,7 @@ partial class MuseHelper
             var esp32Item = new ToolStripMenuItem("ESP32：未连接");
             esp32Item.Enabled = false;
             menu.Items.Add(esp32Item);
-            var esp32PairItem = new ToolStripMenuItem("ESP32 一键配对连接");
+            var esp32PairItem = new ToolStripMenuItem("ESP32 一键连接");
             esp32PairItem.Click += delegate
             {
                 var th = new Thread(new ThreadStart(delegate
@@ -1155,7 +1155,7 @@ partial class MuseHelper
             string result;
             if (sub == "scan") result = Esp32ScanText();
             else if (sub == "pair" || sub.StartsWith("pair "))
-                result = Esp32PairAndConnect(sub.Length > 4 ? sub.Substring(5).Trim() : "");
+                result = Esp32Connect(sub.Length > 4 ? sub.Substring(5).Trim() : "");  // pair 指令保留兼容，内部统一连接/自动配对
             else if (sub == "connect" || sub.StartsWith("connect "))
                 result = Esp32Connect(sub.Length > 7 ? sub.Substring(8).Trim() : "");
             else if (sub == "disconnect") { Esp32Disconnect(); result = "已断开"; }
