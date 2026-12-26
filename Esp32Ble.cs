@@ -556,7 +556,7 @@ partial class MuseHelper
             {
                 string why = Encoding.ASCII.GetString(frame, 1, frame.Length - 1);
                 if (why.IndexOf("pairing window closed") >= 0)
-                    throw new Exception("板子配对窗没开：先点板子屏幕「配对电脑」，看到倒计时再点配对连接");
+                    throw new Exception("板子配对窗没开：先点板子屏幕「配对电脑」，看到倒计时再点连接");
                 throw new Exception("板子拒绝：" + why);
             }
             if (frame.Length > 0 && frame[0] == wantType)
@@ -637,7 +637,7 @@ partial class MuseHelper
             Esp32SaveState(state);
             return;
         }
-        throw new Exception("这台电脑还没和板子配对：先点板子屏幕「配对电脑」开窗，再点「配对连接选中板子」");
+        throw new Exception("这台电脑还没和板子配对：先点板子屏幕「配对电脑」开窗，再点「连接选中板子」");
     }
 
     static string Esp32FinishConnectLocked()
@@ -698,12 +698,23 @@ partial class MuseHelper
                 addr = Esp32ConnectToLocked(addr, name, addrIsCli);
                 if (!Esp32HasRecord(addr))
                 {
-                    // 本地没配对记录就别抛误导错误：直接转配对流程发配对帧
-                    // （板子屏幕「配对电脑」窗需开着，没开板子会明确拒绝）。
+                    // 一个「连接」按钮：没记录自动配对（板子需开「配对电脑」窗）。
                     Log("esp32 connect: no local record, auto-pairing: " + name);
                     Esp32PairLocked(addr, name);
+                    Esp32HelloRememberedLocked(addr, name);
                 }
-                Esp32HelloRememberedLocked(addr, name);
+                else
+                {
+                    try { Esp32HelloRememberedLocked(addr, name); }
+                    catch (Exception helloEx)
+                    {
+                        // 板子清过电脑配对/换了记录：旧记录失效，自动重新配对，
+                        // 不让用户先手动忘记再连（窗没开板子会明确拒绝）。
+                        Log("esp32 connect: stale record (" + helloEx.Message + "), re-pairing: " + name);
+                        Esp32PairLocked(addr, name);
+                        Esp32HelloRememberedLocked(addr, name);
+                    }
+                }
                 string ok = "连接成功（" + name + "，ping -> " + Esp32FinishConnectLocked() + "）";
                 Log("esp32 connect ok: " + name);
                 return ok;
@@ -715,6 +726,28 @@ partial class MuseHelper
                 Esp32StateText = "连接失败：" + ex.Message;
                 throw;
             }
+        }
+    }
+
+    // 忘记这块板子：删本地配对记录并断开，下次连接自动重新配对。
+    static string Esp32ForgetBoard(Esp32BoardInfo b)
+    {
+        lock (Esp32Lock)
+        {
+            Esp32DisconnectLocked();
+            var state = Esp32LoadState();
+            string prefix = "board." + Esp32AddrKey(b.Addr) + ".";
+            var keys = new List<string>();
+            foreach (var k in state.Keys) if (k.StartsWith(prefix)) keys.Add(k);
+            foreach (var k in keys) state.Remove(k);
+            state.Remove("client_id"); state.Remove("key"); state.Remove("board_id");
+            string sel;
+            if (state.TryGetValue("selected", out sel) && sel == Esp32AddrKey(b.Addr))
+                state.Remove("selected");
+            Esp32SaveState(state);
+            Esp32StateText = "未连接";
+            Log("esp32 forget: " + b.Name);
+            return "已清除 " + b.Name + " 的配对记录，下次连接自动重新配对";
         }
     }
 

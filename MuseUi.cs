@@ -1296,7 +1296,7 @@ partial class MuseHelper
                             if (esp32List.Items.Count > 0) esp32List.SelectedIndex = 0;
                             lblEsp32Result.Text = boards.Count == 0
                                 ? "没扫到板子（确认板子通电、电脑蓝牙开着）"
-                                : "扫到 " + boards.Count + " 块，选中一块再配对连接";
+                                : "扫到 " + boards.Count + " 块，选中一块点连接（没配对会自动配对）";
                         }
                         esp32SetBusy(false);
                         esp32RefreshStatus();
@@ -1323,28 +1323,29 @@ partial class MuseHelper
         esp32ScanBtn.Size = new Size(150, 42);
         esp32ScanBtn.Click += delegate { esp32ScanUi(); };
 
-        var esp32PairBtn = esp32Btn("配对连接选中板子");
-        esp32PairBtn.Kind = ButtonKind.Primary;
-        esp32PairBtn.Location = new Point(186, 228);
-        esp32PairBtn.Size = new Size(220, 42);
-        esp32PairBtn.Click += delegate
-        {
-            var b = esp32Selected();
-            if (b == null) { lblEsp32Result.Text = "先点「扫描板子」，选中一块再配对"; return; }
-            esp32Run("配对连接 " + b.Name + " 中…（先点它屏幕「配对电脑」开窗）",
-                delegate { return Esp32PairAndConnectBoard(b); });
-        };
-
+        // 一个主按钮：已配对直接连，没配对/记录失效自动配对（板子开「配对电脑」窗）。
         var esp32ConnectBtn = esp32Btn("连接选中板子");
-        esp32ConnectBtn.Kind = ButtonKind.Secondary;
-        esp32ConnectBtn.Location = new Point(420, 228);
-        esp32ConnectBtn.Size = new Size(180, 42);
+        esp32ConnectBtn.Kind = ButtonKind.Primary;
+        esp32ConnectBtn.Location = new Point(186, 228);
+        esp32ConnectBtn.Size = new Size(220, 42);
         esp32ConnectBtn.Click += delegate
         {
             var b = esp32Selected();
             if (b == null) { lblEsp32Result.Text = "先点「扫描板子」，选中一块再连接"; return; }
             esp32Run("连接 " + b.Name + " 中…",
                 delegate { return Esp32ConnectBoard(b); });
+        };
+
+        var esp32ForgetBtn = esp32Btn("清除配对记录");
+        esp32ForgetBtn.Kind = ButtonKind.Secondary;
+        esp32ForgetBtn.Location = new Point(420, 228);
+        esp32ForgetBtn.Size = new Size(180, 42);
+        esp32ForgetBtn.Click += delegate
+        {
+            var b = esp32Selected();
+            if (b == null) { lblEsp32Result.Text = "先点「扫描板子」，选中一块再清除"; return; }
+            esp32Run("清除 " + b.Name + " 配对记录中…",
+                delegate { return Esp32ForgetBoard(b); });
         };
 
         var esp32PingBtn = esp32Btn("测试 ping");
@@ -1372,11 +1373,8 @@ partial class MuseHelper
         {
             var b = esp32Selected();
             if (b == null || esp32Busy) return;
-            if (b.Paired)
-                esp32Run("连接 " + b.Name + " 中…", delegate { return Esp32ConnectBoard(b); });
-            else
-                esp32Run("配对连接 " + b.Name + " 中…（先点它屏幕「配对电脑」开窗）",
-                    delegate { return Esp32PairAndConnectBoard(b); });
+            esp32Run("连接 " + b.Name + " 中…（没配对会自动配对，先开板子「配对电脑」窗）",
+                delegate { return Esp32ConnectBoard(b); });
         };
 
         pageEsp32.Controls.Add(UiLabel(
