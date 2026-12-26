@@ -318,6 +318,15 @@ internal class ModernButton : Control
                 back = pressed ? Color.FromArgb(237, 243, 250) : (hover ? Color.FromArgb(247, 250, 253) : Color.White);
                 border = hover ? UiTheme.BorderHi : UiTheme.Border; fore = Color.FromArgb(40, 48, 64); glyphColor = UiTheme.SubText; break;
         }
+        if (!Enabled)
+        {
+            // 禁用态必须看得出来：之前绘制不看 Enabled，按钮禁用了外观不变，
+            // 用户以为没点上/没状态。统一灰底灰字。
+            back = Color.FromArgb(241, 244, 248);
+            border = UiTheme.Border;
+            fore = Color.FromArgb(148, 158, 172);
+            glyphColor = fore;
+        }
         RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
         if (back != Color.Transparent) UiDraw.FillRound(g, back, r, 10f);
         if (border != Color.Transparent) UiDraw.DrawRound(g, border, r, 10f, 1f);
