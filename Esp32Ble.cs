@@ -30,6 +30,8 @@ partial class MuseHelper
 
     static readonly object Esp32Lock = new object();
     static BluetoothLEDevice Esp32Device = null;
+    static GattSession Esp32Session = null;
+    static int Esp32Mtu = 0;
     static GattCharacteristic Esp32InChar = null;
     static BlockingCollection<byte[]> Esp32Inbox = null;
     static byte[] Esp32C2b = null, Esp32B2c = null;
@@ -438,8 +440,9 @@ partial class MuseHelper
 
     static void Esp32DisconnectLocked()
     {
+        try { if (Esp32Session != null) Esp32Session.Dispose(); } catch { }
         try { if (Esp32Device != null) Esp32Device.Dispose(); } catch { }
-        Esp32Device = null; Esp32InChar = null; Esp32Inbox = null;
+        Esp32Device = null; Esp32Session = null; Esp32Mtu = 0; Esp32InChar = null; Esp32Inbox = null;
         Esp32C2b = Esp32B2c = null;
         Esp32StateText = "未连接";
     }
@@ -473,8 +476,15 @@ partial class MuseHelper
                 var dev = BluetoothLEDevice.FromBluetoothAddressAsync(addr,
                     addrIsCli ? BluetoothAddressType.Random : BluetoothAddressType.Public).AsTask().Result;
                 if (dev == null) throw new Exception("蓝牙连接失败");
+                // 维持 GATT 会话并等 MTU 协商：配对回复 55 字节，默认 MTU 23 时
+                // 板子发不出通知会静默丢弃，电脑只看到等回复超时。
+                var session = GattSession.FromDeviceIdAsync(dev.BluetoothDeviceId).AsTask().Result;
+                session.MaintainConnection = true;
                 for (int i = 0; i < 50 && dev.ConnectionStatus != BluetoothConnectionStatus.Connected; i++)
                     Thread.Sleep(100);
+                for (int i = 0; i < 50 && session.MaxPduSize < 64; i++) Thread.Sleep(100);
+                Esp32Mtu = session.MaxPduSize;
+                Log("esp32 gatt mtu=" + Esp32Mtu + " status=" + dev.ConnectionStatus);
                 var svcRes = dev.GetGattServicesForUuidAsync(Esp32Svc, BluetoothCacheMode.Uncached).AsTask().Result;
                 if (svcRes.Status != GattCommunicationStatus.Success || svcRes.Services.Count == 0)
                     throw new Exception("板子没有 CLI 服务（" + svcRes.Status + "）");
@@ -485,19 +495,22 @@ partial class MuseHelper
                     outRes.Status != GattCommunicationStatus.Success ||
                     inRes.Characteristics.Count == 0 || outRes.Characteristics.Count == 0)
                     throw new Exception("板子 CLI 特征不全（" + inRes.Status + "/" + outRes.Status + "）");
-                Esp32Inbox = new BlockingCollection<byte[]>();
+                var inbox = new BlockingCollection<byte[]>();
+                Esp32Inbox = inbox;
                 var outChar = outRes.Characteristics[0];
                 outChar.ValueChanged += delegate(GattCharacteristic sender, GattValueChangedEventArgs e)
                 {
                     byte[] b;
                     CryptographicBuffer.CopyToByteArray(e.CharacteristicValue, out b);
-                    try { Esp32Inbox.Add(b); } catch { }
+                    Log("esp32 rx frame type=0x" + (b.Length > 0 ? b[0].ToString("x2") : "--") + " len=" + b.Length);
+                    try { inbox.Add(b); } catch { }  // 只进本次会话的队列，旧连接通知不串入
                 };
                 var cccd = outChar.WriteClientCharacteristicConfigurationDescriptorAsync(
                     GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask().Result;
                 if (cccd != GattCommunicationStatus.Success)
                     throw new Exception("订阅板子通知失败（" + cccd + "）");
                 Esp32Device = dev;
+                Esp32Session = session;
                 Esp32InChar = inRes.Characteristics[0];
                 return addr;
             }
@@ -518,6 +531,8 @@ partial class MuseHelper
 
     static void Esp32WriteLocked(byte[] frame)
     {
+        Log("esp32 tx frame type=0x" + (frame.Length > 0 ? frame[0].ToString("x2") : "--") +
+            " len=" + frame.Length + " mtu=" + Esp32Mtu);
         var st = Esp32InChar.WriteValueAsync(
             CryptographicBuffer.CreateFromByteArray(frame),
             GattWriteOption.WriteWithResponse).AsTask().Result;
