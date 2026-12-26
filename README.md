@@ -4,6 +4,8 @@
 
 单文件 exe 约 129 KB，托盘常驻，常驻内存几十 MB，空闲 CPU 占用可忽略。双击托盘打开主窗口，日常自启安静进托盘不弹窗。
 
+**v1.2.9**：修复投屏组件缺 libgomp-1.dll 导致 libav 插件加载失败、启动即退出；启动日志落盘、自动放行防火墙。
+
 **v1.2.8**：新增 ESP32 板子蓝牙直连（界面「ESP32 板子」页一键配对连接、托盘看状态、指令 `esp32 <命令>` 给板子发 HID 指令），走板子固件自带 CLI 协议，不经 esp32agent，与 Manina App 共存。另加「投屏」页：一键自动下载安装 UxPlay 投屏组件（组件包约几十 MB，装到 `%LOCALAPPDATA%\MuseHelper\uxplay\`，不打包进 exe；UxPlay 为 GPL-3.0，许可证随组件包附带，源码 https://github.com/FDH2/UxPlay ）、一键启停，指令 `airplay start|stop|status`。
 
 **v1.2.6**：文件通道加 HMAC 签名（与 MQTT 同一把密钥、同一套派生），无签名/签不对/时间戳过期的批次一律拒绝执行；新增 `tools/muse_file.py` 签名客户端。旧的无签名写文件方式不再可用。

@@ -9,7 +9,7 @@ partial class MuseHelper
 {
     static string UxPlayDir { get { return Path.Combine(AppDir, "uxplay"); } }
     static string UxPlayExe { get { return Path.Combine(UxPlayDir, "uxplay.exe"); } }
-    const string UxPlayDownloadUrl = "https://github.com/mobaiit/muse-helper/releases/download/v1.2.8/uxplay-win64.zip";
+    const string UxPlayDownloadUrl = "https://github.com/mobaiit/muse-helper/releases/download/v1.2.9/uxplay-win64.zip";
     const string AirPlayName = "Muse-AirPlay";
 
     static bool UxPlayInstalled()
@@ -73,6 +73,7 @@ partial class MuseHelper
             psi.CreateNoWindow = true;
             using (var pr = Process.Start(psi)) { pr.WaitForExit(); if (pr.ExitCode != 0) return "解压失败（tar 退出码 " + pr.ExitCode + "）"; }
             try { File.Delete(zip); } catch { }
+            try { File.Delete(Path.Combine(UxPlayDir, "gst-registry.bin")); } catch { }
             return UxPlayInstalled() ? "投屏组件安装完成，点「启动投屏」即可" : "解压完成但没找到 uxplay.exe，组件包可能不完整";
         }
         catch (Exception ex) { return "安装失败：" + ex.Message; }
@@ -89,16 +90,52 @@ partial class MuseHelper
         psi.WorkingDirectory = UxPlayDir;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+        try { psi.EnvironmentVariables["PATH"] = UxPlayDir + ";" + Environment.GetEnvironmentVariable("PATH"); } catch { }
         string plug = Path.Combine(UxPlayDir, "lib\\gstreamer-1.0");
         if (Directory.Exists(plug)) psi.EnvironmentVariables["GST_PLUGIN_PATH"] = plug;
         string scanner = Path.Combine(UxPlayDir, "libexec\\gstreamer-1.0\\gst-plugin-scanner.exe");
         if (File.Exists(scanner)) psi.EnvironmentVariables["GST_PLUGIN_SCANNER"] = scanner;
         psi.EnvironmentVariables["GST_REGISTRY"] = Path.Combine(UxPlayDir, "gst-registry.bin");
-        Process.Start(psi);
-        System.Threading.Thread.Sleep(800);
-        return AirPlayRunning()
-            ? "投屏已启动，手机屏幕镜像选 " + AirPlayName
-            : "投屏启动后退出，检查组件 DLL 是否齐全、防火墙是否放行 uxplay.exe";
+        AirPlayFirewallAllow();
+        string log = Path.Combine(UxPlayDir, "uxplay.log");
+        var proc = Process.Start(psi);
+        var logLock = new object();
+        try { File.WriteAllText(log, ""); } catch { }
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            try { string line; while ((line = proc.StandardOutput.ReadLine()) != null) lock (logLock) File.AppendAllText(log, line + "\r\n"); } catch { }
+        });
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            try { string line; while ((line = proc.StandardError.ReadLine()) != null) lock (logLock) File.AppendAllText(log, line + "\r\n"); } catch { }
+        });
+        System.Threading.Thread.Sleep(1500);
+        if (AirPlayRunning()) return "投屏已启动，手机屏幕镜像选 " + AirPlayName;
+        string tail = "";
+        try
+        {
+            var lines = File.ReadAllLines(log);
+            int from = Math.Max(0, lines.Length - 3);
+            tail = string.Join(" ", lines, from, lines.Length - from);
+        }
+        catch { }
+        return "投屏启动后退出" + (tail.Length > 0 ? "：" + tail : "，日志在组件目录 uxplay.log");
+    }
+
+    static void AirPlayFirewallAllow()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo();
+            psi.FileName = "netsh.exe";
+            psi.Arguments = "advfirewall firewall add rule name=\"MuseHelper UxPlay\" dir=in action=allow program=\"" + UxPlayExe + "\" enable=yes";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            using (var pr = Process.Start(psi)) pr.WaitForExit(5000);
+        }
+        catch { }
     }
 
     static string AirPlayStop()
