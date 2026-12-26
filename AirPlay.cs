@@ -79,14 +79,33 @@ partial class MuseHelper
         catch (Exception ex) { return "安装失败：" + ex.Message; }
     }
 
-    static string AirPlayStart()
+    // 投屏配置（存 muse-helper-config.txt，投屏页可调，下次启动生效）：
+    // airplay_decode=auto|hw|sw，airplay_fps=30|60，airplay_sync=low|sync
+    static string AirPlayCfg(string key, string def)
     {
-        if (!UxPlayInstalled())
-            return "未安装投屏组件，点「一键安装投屏组件」自动下载安装";
-        if (AirPlayRunning()) return "投屏已在运行（" + AirPlayName + "）";
+        string v = ReadConfigValue(key);
+        return string.IsNullOrEmpty(v) ? def : v;
+    }
+
+    // 参数说明：
+    // -reset 0 关键：UxPlay 默认 -reset 5，手机 15 秒没回应 NTP 探测就判定离线、
+    //   主动重置断开投屏；解码卡顿时更容易触发，这就是"投一会儿自己断"的根因。
+    //   设 0 永不因静默断开，只由用户手动停。
+    // -vsync no（低延迟）：不等时间戳同步、到帧即显示；sync 为 UxPlay 默认同步模式。
+    // d3d11 硬件解码+渲染，避免默认 decodebin 落到软件解码造成卡顿和延迟累积。
+    static string AirPlayArgs(bool hw)
+    {
+        string fps = AirPlayCfg("airplay_fps", "60") == "30" ? "30" : "60";
+        string sync = AirPlayCfg("airplay_sync", "low") == "sync" ? "" : "-vsync no ";
+        string dec = hw ? "-vd d3d11h264dec -vs d3d11videosink " : "-avdec ";
+        return dec + sync + "-fps " + fps + " -al 0.1 -reset 0";
+    }
+
+    static bool AirPlayLaunch(string extraArgs)
+    {
         var psi = new ProcessStartInfo();
         psi.FileName = UxPlayExe;
-        psi.Arguments = "-n " + AirPlayName + " -nh";
+        psi.Arguments = "-n " + AirPlayName + " -nh " + extraArgs;
         psi.WorkingDirectory = UxPlayDir;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
@@ -101,8 +120,18 @@ partial class MuseHelper
         AirPlayFirewallAllow();
         string log = Path.Combine(UxPlayDir, "uxplay.log");
         var proc = Process.Start(psi);
+        try { proc.PriorityClass = ProcessPriorityClass.High; } catch { }
         var logLock = new object();
-        try { File.WriteAllText(log, ""); } catch { }
+        try
+        {
+            proc.EnableRaisingEvents = true;
+            proc.Exited += delegate
+            {
+                try { lock (logLock) File.AppendAllText(log, "--- uxplay exited, code=" + proc.ExitCode + " ---\r\n"); } catch { }
+            };
+        }
+        catch { }
+        try { File.AppendAllText(log, "--- start " + extraArgs + " ---\r\n"); } catch { }
         System.Threading.ThreadPool.QueueUserWorkItem(delegate
         {
             try { string line; while ((line = proc.StandardOutput.ReadLine()) != null) lock (logLock) File.AppendAllText(log, line + "\r\n"); } catch { }
@@ -112,7 +141,26 @@ partial class MuseHelper
             try { string line; while ((line = proc.StandardError.ReadLine()) != null) lock (logLock) File.AppendAllText(log, line + "\r\n"); } catch { }
         });
         System.Threading.Thread.Sleep(4000);
-        if (AirPlayRunning()) return "投屏已启动，手机屏幕镜像选 " + AirPlayName;
+        return AirPlayRunning();
+    }
+
+    static string AirPlayStart()
+    {
+        if (!UxPlayInstalled())
+            return "未安装投屏组件，点「一键安装投屏组件」自动下载安装";
+        if (AirPlayRunning()) return "投屏已在运行（" + AirPlayName + "）";
+        string log = Path.Combine(UxPlayDir, "uxplay.log");
+        try { File.WriteAllText(log, ""); } catch { }
+        string decode = AirPlayCfg("airplay_decode", "auto");
+        bool ok;
+        if (decode == "sw") ok = AirPlayLaunch(AirPlayArgs(false));
+        else
+        {
+            ok = AirPlayLaunch(AirPlayArgs(true));
+            // auto：硬件解码不可用时退软件解码；hw：只用硬件，失败就报错
+            if (!ok && decode != "hw") ok = AirPlayLaunch(AirPlayArgs(false));
+        }
+        if (ok) return "投屏已启动，手机屏幕镜像选 " + AirPlayName;
         string tail = "";
         try
         {

@@ -319,6 +319,7 @@ partial class MuseHelper
     class Esp32BoardInfo
     {
         public ulong Addr;
+        public ulong CliAddr;
         public string Name;
         public short Rssi;
         public bool Paired;
@@ -331,33 +332,56 @@ partial class MuseHelper
         return state.ContainsKey("board." + Esp32AddrKey(addr) + ".key");
     }
 
-    // 扫描附近所有 ESP32 Agent 板子（CLI 身份广播），按信号强弱排
+    // 扫描附近所有 ESP32 Agent 板子，按信号强弱排。
+    // 板子一个广播集轮换两个身份：CLI 身份（服务 ...0010、名 "CLI ESP32 Agent XXXX"）
+    // 每秒只占 250ms，其余时间是 App 身份（服务 ...0000+HID、名 "ESP32 Agent XXXX"）；
+    // 名字在 scan response 里。用 WinRT 硬件过滤只认 ...0010 很容易整轮扫不到，
+    // 所以不设过滤、全扫描后手动匹配：服务 UUID 命中，或名字含 ESP32 Agent。
+    // 同一块板子两个身份地址不同，按名字后缀合并，优先留 CLI 地址（配对走它）。
     static List<Esp32BoardInfo> Esp32ScanBoards(int timeoutMs)
     {
-        var found = new Dictionary<ulong, Esp32BoardInfo>();
+        var found = new Dictionary<string, Esp32BoardInfo>();
+        string scanErr = null;
         var watcher = new BluetoothLEAdvertisementWatcher();
         watcher.ScanningMode = BluetoothLEScanningMode.Active;
-        watcher.AdvertisementFilter.Advertisement.ServiceUuids.Add(Esp32Svc);
+        watcher.Stopped += delegate(BluetoothLEAdvertisementWatcher w, BluetoothLEAdvertisementWatcherStoppedEventArgs e)
+        {
+            if (e.Error != BluetoothError.Success) scanErr = e.Error.ToString();
+        };
         watcher.Received += delegate(BluetoothLEAdvertisementWatcher w, BluetoothLEAdvertisementReceivedEventArgs e)
         {
+            bool isCli = false;
+            foreach (Guid g in e.Advertisement.ServiceUuids)
+            {
+                if (g == Esp32Svc) isCli = true;
+            }
+            string name = e.Advertisement.LocalName ?? "";
+            bool nameHit = name.IndexOf("ESP32 Agent", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!isCli && !nameHit) return;
+            string display = name.StartsWith("CLI ") ? name.Substring(4) : name;
+            // 合并键：名字后缀（板子四位码）；没名字时用地址
+            string key = display.Length > 0 ? display : Esp32AddrKey(e.BluetoothAddress);
             lock (found)
             {
                 Esp32BoardInfo info;
-                if (!found.TryGetValue(e.BluetoothAddress, out info))
+                if (!found.TryGetValue(key, out info))
                 {
                     info = new Esp32BoardInfo();
-                    info.Addr = e.BluetoothAddress;
                     info.Rssi = short.MinValue;
-                    found[e.BluetoothAddress] = info;
+                    found[key] = info;
                 }
                 if (e.RawSignalStrengthInDBm >= info.Rssi) info.Rssi = e.RawSignalStrengthInDBm;
-                string name = e.Advertisement.LocalName ?? "";
-                if (name.Length > 0) info.Name = name;
+                if (display.Length > 0) info.Name = display;
+                // CLI 地址优先；还没有地址时先记 App 的，扫到 CLI 再换
+                if (isCli) { info.Addr = e.BluetoothAddress; info.CliAddr = e.BluetoothAddress; }
+                else if (info.Addr == 0) info.Addr = e.BluetoothAddress;
             }
         };
         watcher.Start();
         try { Thread.Sleep(timeoutMs); }
         finally { try { watcher.Stop(); } catch { } }
+        if (found.Count == 0 && scanErr != null)
+            throw new Exception("蓝牙扫描被系统停了（" + scanErr + "），确认电脑蓝牙开着");
         var state = Esp32LoadState();
         var list = new List<Esp32BoardInfo>();
         lock (found)
@@ -375,7 +399,7 @@ partial class MuseHelper
 
     static string Esp32ScanText()
     {
-        var boards = Esp32ScanBoards(6000);
+        var boards = Esp32ScanBoards(10000);
         if (boards.Count == 0) return "没扫到板子（确认板子通电、电脑蓝牙开着）";
         var sb = new StringBuilder();
         foreach (var b in boards)
@@ -392,34 +416,71 @@ partial class MuseHelper
         Esp32StateText = "未连接";
     }
 
-    static void Esp32ConnectToLocked(ulong addr, string name)
+    // 只连 CLI 身份：扫到的若是 App 身份，先等它切到 CLI 广播拿到 CLI 地址再连。
+    static ulong Esp32ResolveCliAddr(ulong addr, string name)
+    {
+        var boards = Esp32ScanBoards(12000);
+        foreach (var b in boards)
+        {
+            if (b.CliAddr != 0 && (b.Addr == addr || b.CliAddr == addr ||
+                (!string.IsNullOrEmpty(name) && b.Name == name)))
+                return b.CliAddr;
+        }
+        if (boards.Count == 1 && boards[0].CliAddr != 0) return boards[0].CliAddr;
+        return addr;
+    }
+
+    static ulong Esp32ConnectToLocked(ulong addr, string name)
     {
         Esp32DisconnectLocked();
         Esp32BoardName = name ?? "";
-        var dev = BluetoothLEDevice.FromBluetoothAddressAsync(addr).AsTask().Result;
-        if (dev == null) throw new Exception("蓝牙连接失败");
-        var svcRes = dev.GetGattServicesForUuidAsync(Esp32Svc, BluetoothCacheMode.Uncached).AsTask().Result;
-        if (svcRes.Status != GattCommunicationStatus.Success || svcRes.Services.Count == 0)
-            throw new Exception("板子没有 CLI 服务（" + svcRes.Status + "）");
-        var svc = svcRes.Services[0];
-        var inRes = svc.GetCharacteristicsForUuidAsync(Esp32In, BluetoothCacheMode.Uncached).AsTask().Result;
-        var outRes = svc.GetCharacteristicsForUuidAsync(Esp32Out, BluetoothCacheMode.Uncached).AsTask().Result;
-        if (inRes.Characteristics.Count == 0 || outRes.Characteristics.Count == 0)
-            throw new Exception("板子 CLI 特征不全");
-        Esp32Inbox = new BlockingCollection<byte[]>();
-        var outChar = outRes.Characteristics[0];
-        outChar.ValueChanged += delegate(GattCharacteristic s, GattValueChangedEventArgs e)
+        string lastErr = "蓝牙连接失败";
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            byte[] b;
-            CryptographicBuffer.CopyToByteArray(e.CharacteristicValue, out b);
-            try { Esp32Inbox.Add(b); } catch { }
-        };
-        var cccd = outChar.WriteClientCharacteristicConfigurationDescriptorAsync(
-            GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask().Result;
-        if (cccd != GattCommunicationStatus.Success)
-            throw new Exception("订阅板子通知失败（" + cccd + "）");
-        Esp32Device = dev;
-        Esp32InChar = inRes.Characteristics[0];
+            try
+            {
+                var dev = BluetoothLEDevice.FromBluetoothAddressAsync(addr).AsTask().Result;
+                if (dev == null) throw new Exception("蓝牙连接失败");
+                for (int i = 0; i < 50 && dev.ConnectionStatus != BluetoothConnectionStatus.Connected; i++)
+                    Thread.Sleep(100);
+                var svcRes = dev.GetGattServicesForUuidAsync(Esp32Svc, BluetoothCacheMode.Uncached).AsTask().Result;
+                if (svcRes.Status != GattCommunicationStatus.Success || svcRes.Services.Count == 0)
+                    throw new Exception("板子没有 CLI 服务（" + svcRes.Status + "）");
+                var svc = svcRes.Services[0];
+                var inRes = svc.GetCharacteristicsForUuidAsync(Esp32In, BluetoothCacheMode.Uncached).AsTask().Result;
+                var outRes = svc.GetCharacteristicsForUuidAsync(Esp32Out, BluetoothCacheMode.Uncached).AsTask().Result;
+                if (inRes.Status != GattCommunicationStatus.Success ||
+                    outRes.Status != GattCommunicationStatus.Success ||
+                    inRes.Characteristics.Count == 0 || outRes.Characteristics.Count == 0)
+                    throw new Exception("板子 CLI 特征不全（" + inRes.Status + "/" + outRes.Status + "）");
+                Esp32Inbox = new BlockingCollection<byte[]>();
+                var outChar = outRes.Characteristics[0];
+                outChar.ValueChanged += delegate(GattCharacteristic sender, GattValueChangedEventArgs e)
+                {
+                    byte[] b;
+                    CryptographicBuffer.CopyToByteArray(e.CharacteristicValue, out b);
+                    try { Esp32Inbox.Add(b); } catch { }
+                };
+                var cccd = outChar.WriteClientCharacteristicConfigurationDescriptorAsync(
+                    GattClientCharacteristicConfigurationDescriptorValue.Notify).AsTask().Result;
+                if (cccd != GattCommunicationStatus.Success)
+                    throw new Exception("订阅板子通知失败（" + cccd + "）");
+                Esp32Device = dev;
+                Esp32InChar = inRes.Characteristics[0];
+                return addr;
+            }
+            catch (Exception ex)
+            {
+                lastErr = ex.Message;
+                Esp32DisconnectLocked();
+                Esp32BoardName = name ?? "";
+                if (attempt == 2) break;
+                ulong cli = Esp32ResolveCliAddr(addr, name);
+                if (cli != addr) addr = cli;
+                else Thread.Sleep(1000);
+            }
+        }
+        throw new Exception(lastErr + "，已重试 3 次（确认板子配对窗开着、离电脑近一点）");
     }
 
     static void Esp32WriteLocked(byte[] frame)
@@ -538,7 +599,7 @@ partial class MuseHelper
             try
             {
                 Esp32StateText = "连接中";
-                Esp32ConnectToLocked(addr, name);
+                addr = Esp32ConnectToLocked(addr, name);
                 Esp32PairLocked(addr, name);
                 Esp32HelloRememberedLocked(addr, name);
                 return "配对连接成功（" + name + "，ping -> " + Esp32FinishConnectLocked() + "）";
@@ -560,7 +621,7 @@ partial class MuseHelper
             try
             {
                 Esp32StateText = "连接中";
-                Esp32ConnectToLocked(addr, name);
+                addr = Esp32ConnectToLocked(addr, name);
                 Esp32HelloRememberedLocked(addr, name);
                 return "连接成功（" + name + "，ping -> " + Esp32FinishConnectLocked() + "）";
             }
@@ -576,7 +637,7 @@ partial class MuseHelper
     // 按名字片段找板子（指令通道 esp32 pair/connect <片段>）
     static Esp32BoardInfo Esp32FindBoard(string namePart)
     {
-        var boards = Esp32ScanBoards(6000);
+        var boards = Esp32ScanBoards(10000);
         if (boards.Count == 0) throw new Exception("没扫到板子（确认板子通电、电脑蓝牙开着）");
         if (string.IsNullOrEmpty(namePart))
         {

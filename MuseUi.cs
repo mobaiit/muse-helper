@@ -1417,12 +1417,58 @@ partial class MuseHelper
         airFolderBtn.Click += delegate { AirPlayOpenFolder(); };
         airCard.Controls.Add(airFolderBtn);
 
-        var lblAirGuide = UiLabel(AirPlayGuideText(), UiTheme.Body, UiTheme.SubText, 28, 308, false);
-        lblAirGuide.Size = new Size(innerW, 150);
+        // 投屏配置（UxPlay 本身没有界面，只有命令行参数；这里可调并保存，下次启动生效）
+        var airCfgCard = new CardPanel();
+        airCfgCard.Location = new Point(28, 308);
+        airCfgCard.Size = new Size(innerW, 150);
+        pageAirPlay.Controls.Add(airCfgCard);
+        airCfgCard.Controls.Add(UiLabel("投屏设置（改完下次启动生效）", UiTheme.Small, UiTheme.Muted, 22, 18, true));
+
+        Func<string, string[], string, int, ComboBox> airCfgCombo = delegate(string label, string[] items, string key, int x)
+        {
+            airCfgCard.Controls.Add(UiLabel(label, UiTheme.Body, UiTheme.SubText, x, 52, true));
+            var cb = new ComboBox();
+            cb.DropDownStyle = ComboBoxStyle.DropDownList;
+            cb.Font = UiTheme.Body;
+            cb.Location = new Point(x, 82);
+            cb.Size = new Size(210, 32);
+            foreach (string it in items) cb.Items.Add(it);
+            cb.SelectedIndex = 0;
+            airCfgCard.Controls.Add(cb);
+            return cb;
+        };
+
+        var cbDecode = airCfgCombo("解码方式", new string[] { "自动（推荐）", "硬件解码", "软件解码" }, "airplay_decode", 22);
+        string decCfg = AirPlayCfg("airplay_decode", "auto");
+        cbDecode.SelectedIndex = decCfg == "hw" ? 1 : (decCfg == "sw" ? 2 : 0);
+        cbDecode.SelectedIndexChanged += delegate
+        {
+            WriteConfigValue("airplay_decode", cbDecode.SelectedIndex == 1 ? "hw" : (cbDecode.SelectedIndex == 2 ? "sw" : "auto"));
+            lblAirResult.Text = "解码方式已保存，下次启动投屏生效";
+        };
+
+        var cbSync = airCfgCombo("延迟模式", new string[] { "低延迟（推荐）", "音画同步" }, "airplay_sync", 262);
+        cbSync.SelectedIndex = AirPlayCfg("airplay_sync", "low") == "sync" ? 1 : 0;
+        cbSync.SelectedIndexChanged += delegate
+        {
+            WriteConfigValue("airplay_sync", cbSync.SelectedIndex == 1 ? "sync" : "low");
+            lblAirResult.Text = "延迟模式已保存，下次启动投屏生效";
+        };
+
+        var cbFps = airCfgCombo("帧率", new string[] { "60 fps（流畅）", "30 fps（省资源）" }, "airplay_fps", 502);
+        cbFps.SelectedIndex = AirPlayCfg("airplay_fps", "60") == "30" ? 1 : 0;
+        cbFps.SelectedIndexChanged += delegate
+        {
+            WriteConfigValue("airplay_fps", cbFps.SelectedIndex == 1 ? "30" : "60");
+            lblAirResult.Text = "帧率已保存，下次启动投屏生效";
+        };
+
+        var lblAirGuide = UiLabel(AirPlayGuideText(), UiTheme.Body, UiTheme.SubText, 28, 478, false);
+        lblAirGuide.Size = new Size(innerW, 110);
         pageAirPlay.Controls.Add(lblAirGuide);
         pageAirPlay.Controls.Add(UiLabel(
             "指令通道也能发：airplay start / stop / status，结果写 muse-helper-out.txt。",
-            UiTheme.Small, UiTheme.Muted, 28, 470, true));
+            UiTheme.Small, UiTheme.Muted, 28, 596, true));
 
         // ================= 每秒刷新 =================
         refresh = delegate
