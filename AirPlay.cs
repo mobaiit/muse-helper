@@ -81,6 +81,7 @@ partial class MuseHelper
 
     // 投屏配置（存 muse-helper-config.txt，投屏页可调，下次启动生效）：
     // airplay_decode=auto|hw|sw，airplay_fps=30|60，airplay_sync=low|sync
+    // airplay_size=portrait|portrait720|landscape
     static string AirPlayCfg(string key, string def)
     {
         string v = ReadConfigValue(key);
@@ -92,13 +93,20 @@ partial class MuseHelper
     //   主动重置断开投屏；解码卡顿时更容易触发，这就是"投一会儿自己断"的根因。
     //   设 0 永不因静默断开，只由用户手动停。
     // -vsync no（低延迟）：不等时间戳同步、到帧即显示；sync 为 UxPlay 默认同步模式。
-    // d3d11 硬件解码+渲染，避免默认 decodebin 落到软件解码造成卡顿和延迟累积。
+    // d3d11 硬件解码+渲染，避免默认 decodebin 落到软件解码造成卡顿和延迟累积；
+    // -vc d3d11convert 让色彩转换也在 GPU 上做，默认 videoconvert 会把硬件解码的
+    // 每帧下载回内存再上传，是硬件解码还卡/延迟大的主要原因。
+    // -s 请求的分辨率决定手机发来的画面画布：默认 1920x1080 横屏画布时，竖屏
+    // App（抖音等）被塞进横画布中间一条，画面缩小、弹幕看不清。默认请求竖屏
+    // 1080x1920，手机画面填满竖窗口，弹幕就是画面的一部分、跟着一起放大滚动。
     static string AirPlayArgs(bool hw)
     {
         string fps = AirPlayCfg("airplay_fps", "60") == "30" ? "30" : "60";
         string sync = AirPlayCfg("airplay_sync", "low") == "sync" ? "" : "-vsync no ";
-        string dec = hw ? "-vd d3d11h264dec -vs d3d11videosink " : "-avdec ";
-        return dec + sync + "-fps " + fps + " -al 0.1 -reset 0";
+        string dec = hw ? "-vd d3d11h264dec -vc d3d11convert -vs d3d11videosink " : "-avdec ";
+        string sizeCfg = AirPlayCfg("airplay_size", "portrait");
+        string size = sizeCfg == "landscape" ? "1920x1080" : (sizeCfg == "portrait720" ? "720x1280" : "1080x1920");
+        return dec + sync + "-s " + size + "@" + fps + " -fps " + fps + " -al 0.1 -reset 0";
     }
 
     static bool AirPlayLaunch(string extraArgs)
