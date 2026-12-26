@@ -1362,7 +1362,11 @@ partial class MuseHelper
         var esp32Boards = new List<Esp32BoardInfo>();
         var esp32Buttons = new List<ModernButton>();
         bool esp32Busy = false;
+        string esp32BusyKind = "";   // connect/disconnect/forget/ping，按钮文字与禁用据此走
+        bool esp32Cancelling = false;
+        int esp32Tick = 0;           // 省略号动画计数（每秒刷新推进）
         bool esp32Scanning = false;
+        Action esp32ApplyButtons = delegate { };  // 按钮建好后赋值，刷新/点击都走它
         DateTime esp32LastScanEnd = DateTime.MinValue;
         string esp32ShownResult = "";
         // 自动扫描规则：首次进页且未连接才自动扫，30 秒内没扫到就停，
@@ -1384,17 +1388,18 @@ partial class MuseHelper
                 ? "板子：未选择    信号：-    配对：-    " + Esp32PhoneStatusText()
                 : "板子：" + b.Name + "    信号：" + b.Rssi + " dBm    配对：" +
                   (b.Paired ? "已配对" : "未配对") + "    " + Esp32PhoneStatusText();
-            if (!esp32Busy && Esp32LastResult.Length > 0 && Esp32LastResult != esp32ShownResult)
+            if (!esp32Busy && !esp32Cancelling && Esp32LastResult.Length > 0 && Esp32LastResult != esp32ShownResult)
             {
                 esp32ShownResult = Esp32LastResult;
                 lblEsp32Result.Text = Esp32LastResult;
             }
         };
-        Action<bool> esp32SetBusy = delegate(bool busy)
+        Action<string> esp32SetBusy = delegate(string kind)
         {
-            esp32Busy = busy;
-            foreach (var btn in esp32Buttons) btn.Enabled = !busy;
-            esp32List.Enabled = !busy;
+            esp32BusyKind = kind;
+            esp32Busy = kind.Length > 0;
+            if (!esp32Busy) esp32Cancelling = false;
+            esp32ApplyButtons();
         };
         esp32List.SelectedIndexChanged += delegate { esp32RefreshStatus(); };
 
@@ -1407,17 +1412,27 @@ partial class MuseHelper
             return msg + "。下一步：确认板子供电、电脑蓝牙开着，板子屏幕点「控制 → 配对电脑」后再连。";
         };
 
-        Action<string, Func<string>> esp32Run = delegate(string busy, Func<string> work)
+        Action<string, string, Func<string>, Action> esp32Run =
+            delegate(string kind, string busy, Func<string> work, Action onDone)
         {
             if (esp32Busy) return;  // 防重复点击排队，旧操作没完不接新操作
-            esp32SetBusy(true);
+            esp32SetBusy(kind);
             lblEsp32Result.Text = busy;
             var th = new Thread(new ThreadStart(delegate
             {
                 string msg;
+                bool cancelled = false;
                 Log("esp32 ui: " + busy);
                 try { msg = work(); }
-                catch (Exception ex) { msg = esp32FailHint("失败：" + ex.Message); }
+                catch (Exception ex)
+                {
+                    if (Esp32IsCancel(ex))
+                    {
+                        cancelled = true;
+                        msg = "已取消连接，自动重连已停；点「连接选中板子」恢复";
+                    }
+                    else msg = esp32FailHint("失败：" + ex.Message);
+                }
                 Esp32LastResult = msg;
                 Log("esp32 ui result: " + msg);
                 try
@@ -1426,8 +1441,13 @@ partial class MuseHelper
                     {
                         esp32ShownResult = msg;
                         lblEsp32Result.Text = msg;
-                        esp32SetBusy(false);
+                        esp32SetBusy("");
+                        if (onDone != null && !cancelled && !msg.StartsWith("失败")) onDone();
                         esp32RefreshStatus();
+                        esp32ApplyButtons();
+                        showToast("ESP32 板子", msg,
+                            cancelled ? ToastKind.Info :
+                            msg.StartsWith("失败") ? ToastKind.Error : ToastKind.Success);
                     }));
                 }
                 catch { }
@@ -1441,7 +1461,13 @@ partial class MuseHelper
         // 自动选中：已连接 > 上次使用 > 信号最强；刷新不跳已有选中。
         Action<bool> esp32ScanOnce = delegate(bool manual)
         {
-            if (esp32Scanning || esp32Busy || !pageEsp32.Visible) return;
+            if (esp32Scanning || !pageEsp32.Visible) return;
+            if (esp32BusyKind == "connect" || esp32BusyKind == "forget")
+            {
+                if (manual) lblEsp32Result.Text = "正在" +
+                    (esp32BusyKind == "connect" ? "连接" : "清除配对记录") + "，等它结束再扫描。";
+                return;
+            }
             if (!manual && Esp32IsConnected())
             {
                 esp32AutoScanActive = false;
@@ -1449,6 +1475,8 @@ partial class MuseHelper
                 return;
             }
             esp32Scanning = true;
+            esp32ApplyButtons();
+            if (manual) lblEsp32Result.Text = "扫描中…";
             lblEsp32ListTitle.Text = manual
                 ? "附近的板子（手动扫描中…），选中一块再操作"
                 : "附近的板子（自动扫描中，30 秒内没扫到自动停），选中一块再操作";
@@ -1464,10 +1492,14 @@ partial class MuseHelper
                     {
                         esp32Scanning = false;
                         esp32LastScanEnd = DateTime.Now;
-                        if (esp32Busy) return;
+                        esp32ApplyButtons();
                         if (err != null)
                         {
-                            lblEsp32Result.Text = esp32FailHint("扫描失败：" + err);
+                            if (!esp32Busy)
+                            {
+                                lblEsp32Result.Text = esp32FailHint("扫描失败：" + err);
+                                if (manual) showToast("ESP32 板子", lblEsp32Result.Text, ToastKind.Error);
+                            }
                             return;
                         }
                         var prev = esp32Selected();
@@ -1533,7 +1565,19 @@ partial class MuseHelper
                             lblEsp32ListTitle.Text = "附近的板子（自动扫描已停止，可点「扫描板子」手动扫描），选中一块再操作";
                             lblEsp32Result.Text = "没扫到板子。检查：板子有没有供电、板子屏幕点「控制 → 配对电脑」、把板子靠近电脑，然后点「扫描板子」。";
                         }
+                        if (manual && !esp32Busy)
+                        {
+                            if (boards.Count > 0)
+                            {
+                                lblEsp32Result.Text = "扫描完成：扫到 " + boards.Count + " 块板子，选中一块再操作。";
+                                esp32ShownResult = lblEsp32Result.Text;
+                            }
+                            showToast("ESP32 板子",
+                                boards.Count > 0 ? "扫描完成：扫到 " + boards.Count + " 块板子" : "没扫到板子",
+                                boards.Count > 0 ? ToastKind.Success : ToastKind.Warning);
+                        }
                         esp32RefreshStatus();
+                        esp32ApplyButtons();
                     }));
                 }
                 catch { esp32Scanning = false; }
@@ -1573,9 +1617,20 @@ partial class MuseHelper
         esp32ConnectBtn.Click += delegate
         {
             var b = esp32Selected();
-            if (b == null) { lblEsp32Result.Text = "还没扫到板子，等自动扫描刷新，或检查板子供电。"; return; }
-            esp32Run("连接 " + b.Name + " 中…",
-                delegate { return Esp32ConnectBoard(b); });
+            if (b == null)
+            {
+                lblEsp32Result.Text = "还没扫到板子，等自动扫描刷新，或点「扫描板子」。";
+                showToast("ESP32 板子", lblEsp32Result.Text, ToastKind.Warning);
+                return;
+            }
+            if (Esp32IsConnected() && b.Name == Esp32BoardName)
+            {
+                lblEsp32Result.Text = "已连接 " + b.Name + "，不用重复连接。";
+                showToast("ESP32 板子", lblEsp32Result.Text, ToastKind.Info);
+                return;
+            }
+            esp32Run("connect", "连接 " + b.Name + " 中…",
+                delegate { return Esp32ConnectBoard(b); }, null);
         };
 
         var esp32DiscBtn = esp32Btn("断开");
@@ -1584,11 +1639,33 @@ partial class MuseHelper
         esp32DiscBtn.Size = new Size(110, 42);
         esp32DiscBtn.Click += delegate
         {
+            // 连接进行中（手动/自动/指令）：这个按钮是「取消连接」，
+            // 点了立即停尝试并停自动重连，不等超时。
+            if (esp32BusyKind == "connect" || Esp32IsConnecting())
+            {
+                esp32Cancelling = true;
+                Esp32CancelConnect();
+                lblEsp32Result.Text = "正在取消连接…";
+                esp32ApplyButtons();
+                return;
+            }
             if (esp32Busy) return;
-            Esp32Disconnect();
-            esp32ShownResult = Esp32LastResult;
-            lblEsp32Result.Text = Esp32LastResult;
-            esp32RefreshStatus();
+            if (!Esp32IsConnected())
+            {
+                // 自动重连等待中：取消重连，停自动重连等手动再连
+                Esp32CancelConnect();
+                esp32ShownResult = Esp32LastResult;
+                lblEsp32Result.Text = "已取消自动重连，点「连接选中板子」手动连接。";
+                showToast("ESP32 板子", lblEsp32Result.Text, ToastKind.Info);
+                esp32RefreshStatus();
+                esp32ApplyButtons();
+                return;
+            }
+            esp32Run("disconnect", "断开中…", delegate
+            {
+                Esp32Disconnect();
+                return Esp32LastResult;
+            }, null);
         };
 
         var esp32PingBtn = esp32Btn("测试 ping");
@@ -1597,13 +1674,13 @@ partial class MuseHelper
         esp32PingBtn.Size = new Size(140, 42);
         esp32PingBtn.Click += delegate
         {
-            esp32Run("ping 中…", delegate
+            esp32Run("ping", "ping 中…", delegate
             {
                 return "ping -> " + Esp32Ping(delegate(string msg)
                 {
                     try { form.BeginInvoke(new Action(delegate { lblEsp32Result.Text = msg; })); } catch { }
                 });
-            });
+            }, null);
         };
 
         var esp32ForgetBtn = esp32Btn("清除配对记录");
@@ -1613,14 +1690,32 @@ partial class MuseHelper
         esp32ForgetBtn.Click += delegate
         {
             var b = esp32Selected();
-            if (b == null) { lblEsp32Result.Text = "还没选中板子，等自动扫描刷新后再清除。"; return; }
+            if (b == null)
+            {
+                lblEsp32Result.Text = "还没选中板子，等自动扫描刷新后再清除。";
+                showToast("ESP32 板子", lblEsp32Result.Text, ToastKind.Warning);
+                return;
+            }
             confirmOverlay.ShowConfirm("清除配对记录",
-                "清除 " + b.Name + " 的配对记录？\\r\\n清除后会断开连接，下次连接需要板子屏幕点「控制 → 配对电脑」重新配对。",
+                "清除 " + b.Name + " 的配对记录？\r\n清除后会断开连接，下次连接需要板子屏幕点「控制 → 配对电脑」重新配对。",
                 delegate(bool yes)
                 {
-                    if (!yes) return;
-                    esp32Run("清除 " + b.Name + " 配对记录中…",
-                        delegate { return Esp32ForgetBoard(b); });
+                    if (!yes)
+                    {
+                        lblEsp32Result.Text = "已取消清除配对记录。";
+                        return;
+                    }
+                    esp32Run("forget", "清除 " + b.Name + " 配对记录中…",
+                        delegate { return Esp32ForgetBoard(b); },
+                        delegate
+                        {
+                            // 列表里这块板子立刻改未配对，状态同步刷新
+                            b.Paired = false;
+                            int idx = esp32Boards.IndexOf(b);
+                            if (idx >= 0 && idx < esp32List.Items.Count)
+                                esp32List.Items[idx] = b.Name + "（电脑入口）    " +
+                                    (b.Rssi != 0 ? "信号 " + b.Rssi + " dBm    " : "") + "未配对";
+                        });
                 });
         };
 
@@ -1635,12 +1730,77 @@ partial class MuseHelper
             esp32ScanOnce(true);
         };
 
+        // 按钮文字/禁用统一按状态走：点击立刻变进行中（省略号随每秒刷新
+        // 动画），相关按钮禁用防重复点，连接中「断开」变「取消连接」可点；
+        // 每秒刷新只调用这里重算，不覆盖进行中状态。
+        esp32ApplyButtons = delegate
+        {
+            bool connecting = esp32BusyKind == "connect" || Esp32IsConnecting();
+            bool connected = Esp32IsConnected();
+            string dots = new string('.', esp32Tick % 3 + 1);
+            bool otherBusy = esp32Busy && esp32BusyKind != "connect";
+
+            esp32ConnectBtn.Text = connecting ? "连接中" + dots
+                : connected ? "已连接" : "连接选中板子";
+            esp32ConnectBtn.Enabled = !connecting && !connected && !otherBusy;
+
+            if (esp32Cancelling)
+            {
+                esp32DiscBtn.Text = "取消中" + dots;
+                esp32DiscBtn.Enabled = false;
+            }
+            else if (connecting)
+            {
+                esp32DiscBtn.Text = "取消连接";
+                esp32DiscBtn.Enabled = true;
+            }
+            else if (esp32BusyKind == "disconnect")
+            {
+                esp32DiscBtn.Text = "断开中" + dots;
+                esp32DiscBtn.Enabled = false;
+            }
+            else if (connected)
+            {
+                esp32DiscBtn.Text = "断开";
+                esp32DiscBtn.Enabled = !otherBusy;
+            }
+            else if (Esp32StateText == "重连中" || Esp32StateText == "重连失败")
+            {
+                esp32DiscBtn.Text = "取消重连";
+                esp32DiscBtn.Enabled = !otherBusy;
+            }
+            else
+            {
+                esp32DiscBtn.Text = "断开";
+                esp32DiscBtn.Enabled = false;
+            }
+
+            esp32PingBtn.Text = esp32BusyKind == "ping" ? "ping 中" + dots : "测试 ping";
+            esp32PingBtn.Enabled = !esp32Busy && !connecting;
+
+            esp32ForgetBtn.Text = esp32BusyKind == "forget" ? "清除中" + dots : "清除配对记录";
+            esp32ForgetBtn.Enabled = !esp32Busy && !connecting;
+
+            esp32ScanBtn.Text = esp32Scanning ? "扫描中" + dots : "扫描板子";
+            esp32ScanBtn.Enabled = !esp32Scanning &&
+                esp32BusyKind != "connect" && esp32BusyKind != "forget" && !connecting;
+
+            esp32List.Enabled = esp32BusyKind != "forget";
+            foreach (var btn in esp32Buttons) btn.Invalidate();
+        };
+        esp32ApplyButtons();
+
         esp32List.DoubleClick += delegate
         {
             var b = esp32Selected();
             if (b == null || esp32Busy) return;
-            esp32Run("连接 " + b.Name + " 中…（没配对会自动配对，先开板子「配对电脑」窗）",
-                delegate { return Esp32ConnectBoard(b); });
+            if (Esp32IsConnected() && b.Name == Esp32BoardName)
+            {
+                lblEsp32Result.Text = "已连接 " + b.Name + "，不用重复连接。";
+                return;
+            }
+            esp32Run("connect", "连接 " + b.Name + " 中…（没配对会自动配对，先开板子「配对电脑」窗）",
+                delegate { return Esp32ConnectBoard(b); }, null);
         };
 
         // ================= 投屏页 =================
@@ -1808,8 +1968,9 @@ partial class MuseHelper
                     esp32ScanOnce(false);
             }
             if (!pageEsp32.Visible) esp32AutoScanActive = false;  // 离开页面停扫
-            esp32ScanBtn.Enabled = !esp32Busy && !esp32Scanning;
-            esp32ScanBtn.Text = esp32Scanning ? "扫描中…" : "扫描板子";
+            esp32Tick++;
+            if (!Esp32IsConnecting() && esp32BusyKind != "connect") esp32Cancelling = false;
+            esp32ApplyButtons();
             lblAirState.Text = AirPlayStatusLine();
             int queue = WorkMode == "mqtt" ? MqttQueueCount : PendingQueueFiles().Length;
 
