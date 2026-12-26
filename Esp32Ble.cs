@@ -34,6 +34,11 @@ partial class MuseHelper
     static GattSession Esp32Session = null;
     static int Esp32Mtu = 0;
     static GattCharacteristic Esp32InChar = null;
+    // 通知特征必须常驻引用：以前 outChar 只是连接函数的局部变量，连完函数返回、RCW 被 GC 回收后
+    // ValueChanged 就不再回调（现象：welcome/reply/第一帧 status 收到，之后 1Hz 状态全收不到，
+    // 指令超时；同一板子同一 Windows 用 bleak 能连续收到全部通知，2026-12-27 实测）。
+    static GattCharacteristic Esp32OutChar = null;
+    static Windows.Foundation.TypedEventHandler<GattCharacteristic, GattValueChangedEventArgs> Esp32OutHandler = null;
     static BlockingCollection<byte[]> Esp32Inbox = null;
     static byte[] Esp32C2b = null, Esp32B2c = null;
     static uint Esp32TxCtr = 0, Esp32RxCtr = 0;
@@ -664,6 +669,7 @@ partial class MuseHelper
 
     static void Esp32DisconnectLocked()
     {
+        Esp32OutChar = null; Esp32OutHandler = null;
         try { if (Esp32Session != null) Esp32Session.Dispose(); } catch { }
         try { if (Esp32Device != null) Esp32Device.Dispose(); } catch { }
         Esp32Device = null; Esp32Session = null; Esp32Mtu = 0; Esp32InChar = null; Esp32Inbox = null;
@@ -770,13 +776,17 @@ partial class MuseHelper
                 var inbox = new BlockingCollection<byte[]>();
                 Esp32Inbox = inbox;
                 var outChar = outRes.Characteristics[0];
-                outChar.ValueChanged += delegate(GattCharacteristic sender, GattValueChangedEventArgs e)
+                Esp32OutChar = outChar;  // 常驻引用，别让通知特征随局部变量被 GC
+                Windows.Foundation.TypedEventHandler<GattCharacteristic, GattValueChangedEventArgs> outHandler =
+                    delegate(GattCharacteristic sender, GattValueChangedEventArgs e)
                 {
                     byte[] b;
                     CryptographicBuffer.CopyToByteArray(e.CharacteristicValue, out b);
                     Log("esp32 rx frame type=0x" + (b.Length > 0 ? b[0].ToString("x2") : "--") + " len=" + b.Length);
                     try { inbox.Add(b); } catch { }  // 只进本次会话的队列，旧连接通知不串入
                 };
+                Esp32OutHandler = outHandler;
+                outChar.ValueChanged += outHandler;
                 var cccd = Esp32Await(outChar.WriteClientCharacteristicConfigurationDescriptorAsync(
                     GattClientCharacteristicConfigurationDescriptorValue.Notify),
                     Math.Min(4000, Left()), "订阅板子通知");
