@@ -182,10 +182,10 @@ csc /target:winexe /codepage:65001 /win32icon:MuseHelper.ico /r:System.Windows.F
 | GLib | 2.90.3 | LGPL-2.1-or-later | https://gitlab.gnome.org/GNOME/glib |
 
 - 组件包内附 `LICENSE-UxPlay-GPL-3.0.txt`、`LICENSE-libgomp.txt`、`NOTICE.txt`、`THIRD-PARTY-LIBRARIES.txt`。
-- 对应源码包 [`uxplay-win64-source.zip`](https://github.com/mobaiit/muse-helper/releases/download/v1.3.7/uxplay-win64-source.zip)，与二进制组件包同处 [v1.3.7 release](https://github.com/mobaiit/muse-helper/releases/tag/v1.3.7)：UxPlay 1.74（commit 026f9ba）未修改源码 + 构建说明 `BUILD-NOTES.md` + 许可文本。
+- 对应源码包 [`uxplay-win64-source.zip`](https://github.com/mobaiit/muse-helper/releases/download/v1.3.8/uxplay-win64-source.zip)，与二进制组件包同处 [v1.3.8 release](https://github.com/mobaiit/muse-helper/releases/tag/v1.3.8)：UxPlay 1.74（commit 026f9ba）未修改源码 + 构建说明 `BUILD-NOTES.md` + 许可文本。
 ## 更新日志
 
-完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v1.3.7**。
+完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v1.3.8**。
 
 ## 许可证
 
