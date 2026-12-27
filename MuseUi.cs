@@ -175,7 +175,13 @@ partial class MuseHelper
             side.Controls.Add(logo);
         }
         side.Controls.Add(UiLabel("Muse 小助手", UiTheme.Brand, Color.White, 76, 24, true));
-        side.Controls.Add(UiLabel("Windows 常驻助手", UiTheme.BrandSub, UiTheme.SidebarMuted, 77, 54, true));
+        // 标题下方：当前版本，点击触发「检查更新」
+        var sideVerLink = UiLabel("v" + Version + " · 检查更新", UiTheme.BrandSub, UiTheme.SidebarMuted, 77, 54, true);
+        sideVerLink.Cursor = Cursors.Hand;
+        sideVerLink.Click += delegate { CheckForUpdate(true); };
+        sideVerLink.MouseEnter += delegate { sideVerLink.ForeColor = Color.White; };
+        sideVerLink.MouseLeave += delegate { sideVerLink.ForeColor = UiTheme.SidebarMuted; };
+        side.Controls.Add(sideVerLink);
         var sideDivider = new Panel();
         sideDivider.BackColor = Color.FromArgb(45, 51, 66);
         sideDivider.Location = new Point(24, 94);
@@ -201,7 +207,7 @@ partial class MuseHelper
         navEsp32.Location = new Point(16, 222);
         side.Controls.Add(navEsp32);
         var navAirPlay = new NavItem();
-        navAirPlay.Caption = "投屏";
+        navAirPlay.Caption = "UxPlay投屏";
         navAirPlay.Glyph = "\uE7F4";
         navAirPlay.Width = 216;
         navAirPlay.Location = new Point(16, 276);
@@ -219,9 +225,9 @@ partial class MuseHelper
         navAbout.Location = new Point(16, 384);
         side.Controls.Add(navAbout);
 
-        var sideVersionLabel = UiLabel("Muse小助手 v" + Version, UiTheme.SmallBold, Color.FromArgb(166, 176, 196), 24, ch - 62, true);
+        var sideVersionLabel = UiLabel("Windows常驻", UiTheme.SmallBold, Color.FromArgb(166, 176, 196), 24, ch - 62, true);
         side.Controls.Add(sideVersionLabel);
-        var sideHintLabel = UiLabel("关闭窗口后继续在托盘运行", UiTheme.Small, UiTheme.SidebarMuted, 24, ch - 38, true);
+        var sideHintLabel = UiLabel("关闭窗口后在托盘运行", UiTheme.Small, UiTheme.SidebarMuted, 24, ch - 38, true);
         side.Controls.Add(sideHintLabel);
 
         // ---------------- 页面容器 ----------------
@@ -1339,8 +1345,9 @@ partial class MuseHelper
         esp32IntroCard.Size = new Size(innerW, 100);
         pageEsp32.Controls.Add(esp32IntroCard);
         var esp32Intro = UiLabel(
-            "这页管电脑和 ESP32 板子的蓝牙连接。板子是座桥：Muse 的指令经小助手发给板子，板子再以蓝牙鼠标键盘操作你的手机（iPhone / 安卓均可）。" +
-            "板子没连上，Muse 就动不了手机。手机和板子的配对在板子屏幕上做，不在这页。板子断线后小助手最多自动重连 3 次，失败就停，点连接可手动重试。",
+            "• 板子是桥：指令经小助手 → 板子 → 蓝牙鼠标键盘操作手机（iPhone / 安卓均可）。\r\n" +
+            "• 手机和板子的配对在板子屏幕上做，不在这页。\r\n" +
+            "• 板子没连上就动不了手机；断线最多自动重连 3 次，失败可点「连接」手动重试。",
             UiTheme.Body, UiTheme.SubText, 22, 16, false);
         esp32Intro.Size = new Size(innerW - 44, 72);
         esp32IntroCard.Controls.Add(esp32Intro);
@@ -1821,15 +1828,14 @@ partial class MuseHelper
         };
 
         // ================= 投屏页 =================
-        addHeader(pageAirPlay, "投屏", "手机 AirPlay 镜像到电脑。组件单独下载，小助手负责检测和启停。");
+        addHeader(pageAirPlay, "UxPlay投屏", "手机 AirPlay 镜像到电脑。组件单独下载，小助手负责检测和启停。");
         var airCard = new CardPanel();
         airCard.Location = new Point(28, 68);
-        airCard.Size = new Size(innerW, 220);
+        airCard.Size = new Size(innerW, 116);
         pageAirPlay.Controls.Add(airCard);
-        airCard.Controls.Add(UiLabel("投屏状态", UiTheme.H3, UiTheme.Muted, 22, 20, true));
-        var lblAirState = UiEllipsisLabel(AirPlayStatusLine(), UiTheme.H2, UiTheme.Text, 22, 46, innerW - 44);
+        var lblAirState = UiEllipsisLabel(AirPlayStateShort(), UiTheme.H2, UiTheme.Text, 22, 18, 110);
         airCard.Controls.Add(lblAirState);
-        var lblAirResult = UiEllipsisLabel("", UiTheme.Body, UiTheme.SubText, 22, 92, innerW - 44);
+        var lblAirResult = UiEllipsisLabel(AirPlayDefaultHint(), UiTheme.Body, UiTheme.SubText, 140, 20, innerW - 162);
         airCard.Controls.Add(lblAirResult);
 
         Action<string, Func<string>> airRun = delegate(string busy, Func<string> work)
@@ -1845,7 +1851,7 @@ partial class MuseHelper
                     form.BeginInvoke(new Action(delegate
                     {
                         lblAirResult.Text = msg;
-                        lblAirState.Text = AirPlayStatusLine();
+                        lblAirState.Text = AirPlayStateShort();
                     }));
                 }
                 catch { }
@@ -1856,24 +1862,41 @@ partial class MuseHelper
 
         var airStartBtn = new ModernButton();
         airStartBtn.Kind = ButtonKind.Primary;
-        airStartBtn.Text = "启动投屏";
-        airStartBtn.Location = new Point(22, 140);
-        airStartBtn.Size = new Size(150, 42);
+        airStartBtn.Text = "启动/重启";
+        airStartBtn.Location = new Point(22, 56);
+        airStartBtn.Size = new Size(140, 42);
         airStartBtn.Click += delegate { airRun("启动中…", delegate { return AirPlayStart(); }); };
         airCard.Controls.Add(airStartBtn);
 
         var airStopBtn = new ModernButton();
         airStopBtn.Kind = ButtonKind.Secondary;
-        airStopBtn.Text = "停止";
-        airStopBtn.Location = new Point(186, 140);
-        airStopBtn.Size = new Size(110, 42);
+        airStopBtn.Text = "停止投屏";
+        airStopBtn.Location = new Point(174, 56);
+        airStopBtn.Size = new Size(120, 42);
         airStopBtn.Click += delegate { airRun("停止中…", delegate { return AirPlayStop(); }); };
         airCard.Controls.Add(airStopBtn);
 
+        var airUninstallBtn = new ModernButton();
+        airUninstallBtn.Kind = ButtonKind.Secondary;
+        airUninstallBtn.Text = "卸载投屏";
+        airUninstallBtn.Location = new Point(306, 56);
+        airUninstallBtn.Size = new Size(120, 42);
+        airUninstallBtn.Click += delegate
+        {
+            confirmOverlay.ShowConfirm("卸载投屏组件",
+                "卸载投屏组件（UxPlay）？\r\n会停止投屏并删除 %LOCALAPPDATA%\\MuseHelper\\uxplay 目录，下次使用需重新一键安装。",
+                delegate(bool yes)
+                {
+                    if (!yes) return;
+                    airRun("卸载中…", delegate { return AirPlayUninstall(); });
+                });
+        };
+        airCard.Controls.Add(airUninstallBtn);
+
         var airDlBtn = new ModernButton();
         airDlBtn.Kind = ButtonKind.Secondary;
-        airDlBtn.Text = "一键安装投屏组件";
-        airDlBtn.Location = new Point(310, 140);
+        airDlBtn.Text = "一键安装UxPlay";
+        airDlBtn.Location = new Point(22, 56);
         airDlBtn.Size = new Size(190, 42);
         airDlBtn.Click += delegate
         {
@@ -1893,87 +1916,101 @@ partial class MuseHelper
 
         var airFolderBtn = new ModernButton();
         airFolderBtn.Kind = ButtonKind.Secondary;
-        airFolderBtn.Text = "打开组件目录";
-        airFolderBtn.Location = new Point(514, 140);
-        airFolderBtn.Size = new Size(160, 42);
+        airFolderBtn.Text = "打开目录";
+        airFolderBtn.Location = new Point(438, 56);
+        airFolderBtn.Size = new Size(110, 42);
         airFolderBtn.Click += delegate { AirPlayOpenFolder(); };
         airCard.Controls.Add(airFolderBtn);
 
         var airResetBtn = new ModernButton();
         airResetBtn.Kind = ButtonKind.Secondary;
         airResetBtn.Text = "复位窗口";
-        airResetBtn.Location = new Point(682, 140);
-        airResetBtn.Size = new Size(130, 42);
+        airResetBtn.Location = new Point(560, 56);
+        airResetBtn.Size = new Size(110, 42);
         airResetBtn.Click += delegate { lblAirResult.Text = AirPlayResetWindow(); };
         airCard.Controls.Add(airResetBtn);
 
         // 投屏配置（UxPlay 本身没有界面，只有命令行参数；这里可调并保存，下次启动生效）
         var airCfgCard = new CardPanel();
-        airCfgCard.Location = new Point(28, 308);
-        airCfgCard.Size = new Size(innerW, 196);
+        airCfgCard.Location = new Point(28, 202);
+        airCfgCard.Size = new Size(innerW, 310);
         pageAirPlay.Controls.Add(airCfgCard);
-        airCfgCard.Controls.Add(UiLabel("投屏设置（改完下次启动生效）", UiTheme.H3, UiTheme.Muted, 22, 18, true));
+        airCfgCard.Controls.Add(UiLabel("投屏设置", UiTheme.H3, UiTheme.Text, 22, 20, true));
 
         Func<string, string[], string, int, int, ComboBox> airCfgCombo = delegate(string label, string[] items, string key, int x, int y)
         {
-            airCfgCard.Controls.Add(UiLabel(label, UiTheme.LabelFont, UiTheme.SubText, x, y, true));
+            var lab = UiLabel(label, UiTheme.LabelFont, UiTheme.SubText, x, y, true);
+            airCfgCard.Controls.Add(lab);
+            lab.Location = new Point(x, y + (32 - lab.Height) / 2);   // 名称与下拉框垂直居中
             var cb = new ComboBox();
             cb.DropDownStyle = ComboBoxStyle.DropDownList;
             cb.Font = UiTheme.InputFont;
-            cb.Location = new Point(x, y + 30);
-            cb.Size = new Size(210, 32);
+            cb.Location = new Point(x + 100, y);
+            cb.Size = new Size(206, 32);
             foreach (string it in items) cb.Items.Add(it);
             cb.SelectedIndex = 0;
             airCfgCard.Controls.Add(cb);
             return cb;
         };
 
-        var cbDecode = airCfgCombo("解码方式", new string[] { "自动（推荐）", "硬件解码", "软件解码" }, "airplay_decode", 22, 52);
+        // 画质预设：最低 / 拉满（一键写一组配置）；手动微调任意一项 → 自动回到「自定义」
+        bool presetSyncing = false;
+        var cbPreset = airCfgCombo("画质预设", new string[] { "自定义", "最低（流畅省流）", "拉满（最高画质）" }, "airplay_preset", 22, 50);
+        Action markChanged = null;
+
+        airCfgCard.Controls.Add(UiLabel("重启投屏生效", UiTheme.SmallBold, UiTheme.Text, 22, 102, true));
+        var cbDecode = airCfgCombo("解码方式", new string[] { "自动（推荐）", "硬件解码", "软件解码" }, "airplay_decode", 22, 132);
         string decCfg = AirPlayCfg("airplay_decode", "auto");
         cbDecode.SelectedIndex = decCfg == "hw" ? 1 : (decCfg == "sw" ? 2 : 0);
         cbDecode.SelectedIndexChanged += delegate
         {
             WriteConfigValue("airplay_decode", cbDecode.SelectedIndex == 1 ? "hw" : (cbDecode.SelectedIndex == 2 ? "sw" : "auto"));
             lblAirResult.Text = "解码方式已保存，下次启动投屏生效";
+            if (markChanged != null) markChanged();
         };
 
-        var cbSync = airCfgCombo("延迟模式", new string[] { "低延迟流畅（推荐）", "音画同步（时间戳）" }, "airplay_sync", 262, 52);
+        var cbSync = airCfgCombo("延迟模式", new string[] { "低延迟流畅（推荐）", "音画同步（时间戳）" }, "airplay_sync", 342, 132);
         cbSync.SelectedIndex = AirPlayCfg("airplay_sync", "low") == "sync" ? 1 : 0;
         cbSync.SelectedIndexChanged += delegate
         {
             WriteConfigValue("airplay_sync", cbSync.SelectedIndex == 1 ? "sync" : "low");
             lblAirResult.Text = "延迟模式已保存，下次启动投屏生效";
+            if (markChanged != null) markChanged();
         };
 
-        var cbFps = airCfgCombo("帧率", new string[] { "30 fps（流畅推荐）", "60 fps" }, "airplay_fps", 502, 52);
+        var cbFps = airCfgCombo("帧率", new string[] { "30 fps（流畅推荐）", "60 fps" }, "airplay_fps", 662, 132);
         cbFps.SelectedIndex = AirPlayCfg("airplay_fps", "30") == "60" ? 1 : 0;
         cbFps.SelectedIndexChanged += delegate
         {
             WriteConfigValue("airplay_fps", cbFps.SelectedIndex == 1 ? "60" : "30");
             lblAirResult.Text = "帧率已保存，下次启动投屏生效";
+            if (markChanged != null) markChanged();
         };
 
-        var cbSize = airCfgCombo("画面模式", new string[] { "竖屏流畅 720p（推荐）", "竖屏填满 1080p", "横屏 1080p" }, "airplay_size", 742, 52);
+        var cbSize = airCfgCombo("画面模式", new string[] { "竖屏流畅 720p（推荐）", "竖屏填满 1080p", "横屏 1080p" }, "airplay_size", 22, 184);
         string sizeCfg = AirPlayCfg("airplay_size", "portrait720");
         cbSize.SelectedIndex = sizeCfg == "landscape" ? 2 : (sizeCfg == "portrait" ? 1 : 0);
         cbSize.SelectedIndexChanged += delegate
         {
             WriteConfigValue("airplay_size", cbSize.SelectedIndex == 2 ? "landscape" : (cbSize.SelectedIndex == 1 ? "portrait" : "portrait720"));
             lblAirResult.Text = "画面模式已保存，下次启动投屏生效";
+            if (markChanged != null) markChanged();
         };
 
         // 投屏音频：第二行，跟其它设置一样的下拉框。默认关（-as 0 只留视频流，也避免音画不同步）；想听声音再开。
-        var cbAudio = airCfgCombo("投屏音频", new string[] { "关闭（推荐）", "开启" }, "airplay_audio", 22, 118);
+        var cbAudio = airCfgCombo("投屏音频", new string[] { "关闭（推荐）", "开启" }, "airplay_audio", 342, 184);
         cbAudio.SelectedIndex = AirPlayCfg("airplay_audio", "off") == "on" ? 1 : 0;
         cbAudio.SelectedIndexChanged += delegate
         {
             WriteConfigValue("airplay_audio", cbAudio.SelectedIndex == 1 ? "on" : "off");
             lblAirResult.Text = "投屏音频已保存，下次启动投屏生效";
+            if (markChanged != null) markChanged();
         };
 
         // 窗口置顶：第二行（投屏音频右边）。跟其它命令行参数不同，这个是窗口属性，
         // 切换时立即对正在投屏的窗口生效（SetWindowPos），不重启投屏。
-        var cbTopmost = airCfgCombo("窗口置顶", new string[] { "关闭（推荐）", "开启" }, "airplay_topmost", 262, 118);
+        airCfgCard.Controls.Add(UiLabel("立即生效", UiTheme.SmallBold, UiTheme.Text, 22, 228, true));
+        var cbTopmost = airCfgCombo("窗口置顶", new string[] { "关闭（推荐）", "开启" }, "airplay_topmost", 22, 258);
         cbTopmost.SelectedIndex = AirPlayCfg("airplay_topmost", "off") == "on" ? 1 : 0;
         bool topmostSyncing = false;   // refresh 同步托盘改动时置位，避免回写
         cbTopmost.SelectedIndexChanged += delegate
@@ -1987,17 +2024,106 @@ partial class MuseHelper
                 : (applied ? "投屏窗口已取消置顶" : "已关闭窗口置顶");
         };
 
-        var lblAirGuide = UiLabel(AirPlayGuideText(), UiTheme.Body, UiTheme.SubText, 28, 524, false);
-        lblAirGuide.Size = new Size(innerW, 160);
-        pageAirPlay.Controls.Add(lblAirGuide);
+        // 自适应屏幕：第二行（窗口置顶右边）。开启时后台 watcher 每 3 秒按画面内容方向
+        // 自动把窗口切成横屏 800×420 / 竖屏 420×800（不改窗口位置）。
+        var cbAutoOrient = airCfgCombo("自适应屏幕", new string[] { "开启（推荐）", "关闭" }, "airplay_auto_orient", 342, 258);
+        cbAutoOrient.SelectedIndex = AirPlayCfg("airplay_auto_orient", "on") == "on" ? 0 : 1;
+        cbAutoOrient.SelectedIndexChanged += delegate
+        {
+            bool on = cbAutoOrient.SelectedIndex == 0;
+            WriteConfigValue("airplay_auto_orient", on ? "on" : "off");
+            if (on)
+            {
+                try { IntPtr wh = FindUxPlayWindow(); if (wh != IntPtr.Zero) AirPlayAdaptOrientation(wh); } catch { }
+                lblAirResult.Text = "已开启自适应屏幕：窗口随画面方向切换";
+            }
+            else lblAirResult.Text = "已关闭自适应屏幕";
+        };
+
+        // 窗口尺寸：第二行第四格。切换立即改当前投屏窗口大小（按窗口现有方向，位置不动）。
+        string[] winSizeKeys = new string[] { "small", "medium", "large", "xlarge", "huge" };
+        var cbWinSize = airCfgCombo("窗口尺寸", new string[] { "小 420×800", "中 480×854（默认）", "大 540×960", "特大 560×996", "超大 600×1067" }, "airplay_winsize", 662, 258);
+        int wsIdx = Array.IndexOf(winSizeKeys, AirPlayCfg("airplay_winsize", "medium"));
+        cbWinSize.SelectedIndex = wsIdx < 0 ? 1 : wsIdx;
+        cbWinSize.SelectedIndexChanged += delegate
+        {
+            string v = winSizeKeys[cbWinSize.SelectedIndex];
+            WriteConfigValue("airplay_winsize", v);
+            try { AirPlayApplyWindowSize(); } catch { }
+            lblAirResult.Text = "窗口尺寸已保存并立即生效：" + cbWinSize.SelectedItem.ToString();
+            if (markChanged != null) markChanged();
+        };
+
+        // H.265 编码：第三行。UxPlay -h265（ScreenMultiCodec，HEVC 最高 4K）；改完下次启动投屏生效。
+        var cbH265 = airCfgCombo("H.265 编码", new string[] { "关闭（默认，H.264）", "开启（HEVC）" }, "airplay_h265", 662, 184);
+        cbH265.SelectedIndex = AirPlayCfg("airplay_h265", "off") == "on" ? 1 : 0;
+        cbH265.SelectedIndexChanged += delegate
+        {
+            WriteConfigValue("airplay_h265", cbH265.SelectedIndex == 1 ? "on" : "off");
+            lblAirResult.Text = "H.265 已保存，下次启动投屏生效";
+            if (markChanged != null) markChanged();
+        };
+
+        markChanged = delegate
+        {
+            if (presetSyncing) return;
+            bool matchMin = cbDecode.SelectedIndex == 0 && cbSync.SelectedIndex == 0 && cbFps.SelectedIndex == 0 && cbSize.SelectedIndex == 0
+                && cbAudio.SelectedIndex == 0 && cbH265.SelectedIndex == 0 && cbWinSize.SelectedIndex == 1;
+            bool matchMax = cbDecode.SelectedIndex == 0 && cbSync.SelectedIndex == 1 && cbFps.SelectedIndex == 1 && cbSize.SelectedIndex == 1
+                && cbAudio.SelectedIndex == 1 && cbH265.SelectedIndex == 1 && cbWinSize.SelectedIndex == 1;
+            int idx = matchMin ? 1 : (matchMax ? 2 : 0);
+            if (cbPreset.SelectedIndex != idx)
+            {
+                presetSyncing = true;
+                cbPreset.SelectedIndex = idx;
+                presetSyncing = false;
+            }
+        };
+        cbPreset.SelectedIndexChanged += delegate
+        {
+            if (presetSyncing) return;
+            int pi = cbPreset.SelectedIndex;
+            if (pi == 0) return;
+            presetSyncing = true;
+            try
+            {
+                if (pi == 1)
+                {
+                    cbDecode.SelectedIndex = 0; cbSync.SelectedIndex = 0; cbFps.SelectedIndex = 0; cbSize.SelectedIndex = 0;
+                    cbAudio.SelectedIndex = 0; cbH265.SelectedIndex = 0; cbWinSize.SelectedIndex = 1;
+                }
+                else
+                {
+                    cbDecode.SelectedIndex = 0; cbSync.SelectedIndex = 1; cbFps.SelectedIndex = 1; cbSize.SelectedIndex = 1;
+                    cbAudio.SelectedIndex = 1; cbH265.SelectedIndex = 1; cbWinSize.SelectedIndex = 1;
+                }
+            }
+            finally { presetSyncing = false; }
+            lblAirResult.Text = pi == 1
+                ? "已套用「最低」预设：停止投屏 → 启动投屏 后生效（窗口尺寸立即生效）"
+                : "已套用「拉满」预设：停止投屏 → 启动投屏 后生效（窗口尺寸立即生效）";
+        };
+        markChanged();   // 启动时按当前配置显示对应预设（最低 / 拉满 / 自定义）
+
+        // 提示卡：浅色底 + 深色文字，比原来灰色小字醒目
+        var guideCard = new Panel();
+        guideCard.BackColor = UiTheme.AccentSoft;
+        guideCard.Location = new Point(28, 528);
+        guideCard.Size = new Size(innerW, 240);
+        pageAirPlay.Controls.Add(guideCard);
+        guideCard.Controls.Add(UiLabel("提示", UiTheme.SmallBold, UiTheme.AccentLo, 18, 12, true));
+        var lblAirGuide = UiLabel(AirPlayGuideText(), UiTheme.Body, UiTheme.Text, 18, 38, false);
+        lblAirGuide.Size = new Size(innerW - 36, 190);
+        guideCard.Controls.Add(lblAirGuide);
         pageAirPlay.Controls.Add(UiLabel(
             "指令通道也能发：airplay start / stop / status，结果写 muse-helper-out.txt。",
-            UiTheme.Small, UiTheme.Muted, 28, 700, true));
+            UiTheme.Small, UiTheme.Muted, 28, 776, true));
 
         // 当前双界面缩放倍率（applyLayout 更新）；刷新里重摆控件必须按
         // 缩放后坐标算，否则窗口恢复时先按缩放位置渲染、刷新又按设计
         // 坐标摆回去，开关/标签会跳一下。
         double layoutSx = 1.0, layoutSy = 1.0;
+        string airLastState = "";
 
         // ================= 每秒刷新 =================
         refresh = delegate
@@ -2021,7 +2147,40 @@ partial class MuseHelper
             esp32Tick++;
             if (!Esp32IsConnecting() && esp32BusyKind != "connect") esp32Cancelling = false;
             esp32ApplyButtons();
-            lblAirState.Text = AirPlayStatusLine();
+            string airStateNow = AirPlayStateShort();
+            lblAirState.Text = airStateNow;
+            if (airStateNow != airLastState)
+            {
+                airLastState = airStateNow;
+                lblAirResult.Text = AirPlayDefaultHint();   // 状态变了 → 提示文字跟着同步
+            }
+            // 状态/操作随安装状态变：未安装 → 状态「未安装」+ 一键安装UxPlay；已安装 → 状态「未运行/运行中」+ 启动/重启、停止投屏、卸载投屏、打开目录、复位窗口
+            bool uxInstalled = UxPlayInstalled();
+            bool uxRunning = uxInstalled && AirPlayRunning();
+            lblAirState.ForeColor = !uxInstalled ? UiTheme.Muted : (uxRunning ? UiTheme.Success : UiTheme.Danger);
+            lblAirResult.ForeColor = lblAirResult.Text.StartsWith("失败") || lblAirResult.Text.StartsWith("卸载失败") ? UiTheme.Danger : UiTheme.AccentLo;
+            airDlBtn.Visible = !uxInstalled;
+            airStartBtn.Visible = uxInstalled;
+            airStopBtn.Visible = uxInstalled;
+            airUninstallBtn.Visible = uxInstalled;
+            airFolderBtn.Visible = uxInstalled;
+            airResetBtn.Visible = uxInstalled;
+            int airBtnY = (int)Math.Round(56 * layoutSy);
+            if (uxInstalled)
+            {
+                int[] airXs = { 22, 174, 306, 438, 560 };
+                Control[] airBs = { airStartBtn, airStopBtn, airUninstallBtn, airFolderBtn, airResetBtn };
+                for (int bi = 0; bi < airBs.Length; bi++)
+                {
+                    Point loc = new Point((int)Math.Round(airXs[bi] * layoutSx), airBtnY);
+                    if (airBs[bi].Location != loc) airBs[bi].Location = loc;
+                }
+            }
+            else
+            {
+                Point dlLoc = new Point((int)Math.Round(22 * layoutSx), airBtnY);
+                if (airDlBtn.Location != dlLoc) airDlBtn.Location = dlLoc;
+            }
             // 托盘菜单也能改「窗口置顶」，这里把下拉框同步成配置里的值（改值时不再回写）
             bool topCfg = AirPlayCfg("airplay_topmost", "off") == "on";
             if ((cbTopmost.SelectedIndex == 1) != topCfg)
@@ -2249,7 +2408,7 @@ partial class MuseHelper
             {
                 int clientW = form.ClientSize.Width;
                 int clientH = form.ClientSize.Height;
-                int sidebarW = clientW >= 1500 ? 280 : 220;
+                int sidebarW = clientW >= 1500 ? 256 : 200;
                 side.Width = sidebarW;
                 double sideScale = sidebarW / 248.0;
                 double avail = clientW - sidebarW;
@@ -2323,44 +2482,133 @@ partial class MuseHelper
         }
     }
 
-    static bool ConfirmUpdate(string latest)
+    // 把 release notes 的简单 Markdown（# 标题 / **粗体** / - 列表）排成 RichTextBox 可读内容
+    static void FillReleaseNotes(RichTextBox box, string notes)
     {
-        bool yes = false;
+        box.Clear();
+        if (string.IsNullOrEmpty(notes) || notes.Trim().Length == 0)
+        {
+            box.SelectionFont = UiTheme.Body;
+            box.SelectionColor = UiTheme.SubText;
+            box.AppendText("（该版本没有填写更新说明）");
+            return;
+        }
+        string[] lines = notes.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        bool first = true;
+        foreach (string rawLine in lines)
+        {
+            string s = rawLine.Trim();
+            if (s.Length == 0) continue;
+            if (s.StartsWith("```")) continue;
+            if (s.StartsWith("---") || s.StartsWith("***")) continue;
+            bool heading = s.StartsWith("#");
+            if (heading) s = s.TrimStart('#').Trim();
+            else if (s.Length > 4 && s.StartsWith("**") && s.EndsWith("**") && s.IndexOf("**", 2) == s.Length - 2)
+            { heading = true; s = s.Substring(2, s.Length - 4).Trim(); }
+            bool bullet = !heading && (s.StartsWith("- ") || s.StartsWith("* ") || s.StartsWith("• "));
+            if (bullet) s = s.Substring(2).Trim();
+            if (s.Length == 0) continue;
+            s = System.Text.RegularExpressions.Regex.Replace(s, "\\[([^\\]]+)\\]\\([^)]+\\)", "$1");
+            s = s.Replace("`", "");
+            if (!first && (heading || !bullet)) box.AppendText("\n");
+            first = false;
+            if (heading)
+            {
+                box.SelectionFont = UiTheme.H3;
+                box.SelectionColor = UiTheme.AccentLo;
+                box.SelectionIndent = 0;
+                box.SelectionHangingIndent = 0;
+                box.AppendText(s + "\n");
+                continue;
+            }
+            box.SelectionIndent = bullet ? 16 : 0;
+            box.SelectionHangingIndent = bullet ? -16 : 0;
+            string prefix = bullet ? "•  " : "";
+            string[] parts = s.Split(new string[] { "**" }, StringSplitOptions.None);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (parts[i].Length == 0) continue;
+                box.SelectionFont = (i % 2 == 1) ? UiTheme.BodyBold : UiTheme.Body;
+                box.SelectionColor = UiTheme.Text;
+                box.AppendText((i == 0 ? prefix : "") + parts[i]);
+            }
+            box.AppendText("\n");
+        }
+    }
+
+    // 检查更新弹窗：当前版本 / 最新版本 / 最新版本更新内容 / 查看详情（跳转仓库 release 页）
+    static bool ShowUpdateDialog(string latest, string notes, string url, bool hasNew)
+    {
+        if (MainFormRef != null && MainFormRef.IsHandleCreated && MainFormRef.InvokeRequired)
+        {
+            bool r = false;
+            try { MainFormRef.Invoke(new Action(delegate { r = ShowUpdateDialogCore(latest, notes, url, hasNew); })); } catch { }
+            return r;
+        }
+        return ShowUpdateDialogCore(latest, notes, url, hasNew);
+    }
+
+    static bool ShowUpdateDialogCore(string latest, string notes, string url, bool hasNew)
+    {
+        bool update = false;
         using (var form = new Form())
         {
-            form.Text = "Muse小助手更新";
-            form.ClientSize = new Size(420, 196);
+            form.Text = "检查更新";
+            form.ClientSize = new Size(520, 560);
             form.StartPosition = FormStartPosition.CenterScreen;
             form.FormBorderStyle = FormBorderStyle.FixedDialog;
             form.MaximizeBox = false;
             form.MinimizeBox = false;
             form.BackColor = UiTheme.Bg;
             form.Font = UiTheme.Body;
+            form.TopMost = true;
             try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             var card = new CardPanel();
             card.Location = new Point(16, 16);
-            card.Size = new Size(388, 164);
+            card.Size = new Size(488, 528);
             form.Controls.Add(card);
-            card.Controls.Add(UiLabel("发现新版本", UiTheme.H3, UiTheme.Text, 22, 18, true));
-            var label = UiLabel("有新版 v" + latest + "（当前 v" + Version + "），现在更新吗？\r\n更新后小助手会自动重启。", UiTheme.Body, UiTheme.SubText, 22, 48, false);
-            label.Size = new Size(344, 48);
-            card.Controls.Add(label);
-            var ok = new ModernButton();
-            ok.Kind = ButtonKind.Primary;
-            ok.Text = "立即更新";
-            ok.Location = new Point(164, 104);
-            ok.Size = new Size(104, 38);
-            ok.Click += delegate { yes = true; form.Close(); };
-            card.Controls.Add(ok);
-            var cancel = new ModernButton();
-            cancel.Kind = ButtonKind.Secondary;
-            cancel.Text = "取消";
-            cancel.Location = new Point(278, 104);
-            cancel.Size = new Size(88, 38);
-            cancel.Click += delegate { form.Close(); };
-            card.Controls.Add(cancel);
+            card.Controls.Add(UiLabel(hasNew ? "发现新版本" : "已是最新版本", UiTheme.H3, UiTheme.Text, 22, 18, true));
+            card.Controls.Add(UiLabel("当前版本：v" + Version, UiTheme.Body, UiTheme.SubText, 22, 52, true));
+            card.Controls.Add(UiLabel("最新版本：v" + latest, UiTheme.Body, UiTheme.Text, 22, 78, true));
+            card.Controls.Add(UiLabel("最新版本更新内容", UiTheme.SmallBold, UiTheme.Text, 22, 112, true));
+            var box = new RichTextBox();
+            box.ReadOnly = true;
+            box.ScrollBars = RichTextBoxScrollBars.Vertical;
+            box.BorderStyle = BorderStyle.FixedSingle;
+            box.Font = UiTheme.Body;
+            box.BackColor = Color.White;
+            box.ForeColor = UiTheme.Text;
+            box.Location = new Point(22, 138);
+            box.Size = new Size(444, 300);
+            box.DetectUrls = false;
+            card.Controls.Add(box);
+            FillReleaseNotes(box, notes);
+            var detail = new ModernButton();
+            detail.Kind = ButtonKind.Secondary;
+            detail.Text = "查看详情";
+            detail.Location = new Point(22, 468);
+            detail.Size = new Size(120, 38);
+            detail.Click += delegate { try { Process.Start(url); } catch { } };
+            card.Controls.Add(detail);
+            if (hasNew)
+            {
+                var ok = new ModernButton();
+                ok.Kind = ButtonKind.Primary;
+                ok.Text = "立即更新";
+                ok.Location = new Point(270, 468);
+                ok.Size = new Size(100, 38);
+                ok.Click += delegate { update = true; form.Close(); };
+                card.Controls.Add(ok);
+            }
+            var close = new ModernButton();
+            close.Kind = ButtonKind.Secondary;
+            close.Text = "关闭";
+            close.Location = new Point(390, 468);
+            close.Size = new Size(86, 38);
+            close.Click += delegate { form.Close(); };
+            card.Controls.Add(close);
             form.ShowDialog();
         }
-        return yes;
+        return update;
     }
 }

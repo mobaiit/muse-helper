@@ -41,10 +41,10 @@ partial class MuseHelper
 
     static string AirPlayGuideText()
     {
-        return "投屏组件（UxPlay）不打包在小助手里，点「一键安装投屏组件」自动下载安装。\r\n" +
-            "iPhone / iPad：装完点「启动投屏」，控制中心 → 屏幕镜像 → 选 " + AirPlayName + "。\r\n" +
-            "安卓手机：不支持 AirPlay，请用手机自带的「无线投屏 / 多屏互动」（Miracast）投到 Windows 自带的「连接」应用（需无线网卡支持 Wi-Fi Direct）。\r\n" +
-            "手机和电脑要在同一个 Wi-Fi。组件为 GPL-3.0 开源软件，许可证随组件包附带。";
+        return "• 组件不打包进小助手：点「一键安装UxPlay」自动下载安装。\r\n\r\n" +
+            "• iPhone / iPad：点「启动/重启」，控制中心 → 屏幕镜像 → 选 " + AirPlayName + "。\r\n\r\n" +
+            "• 安卓：不支持 AirPlay，用手机自带「无线投屏」（Miracast）投到 Windows「连接」应用。\r\n\r\n" +
+            "• 手机和电脑同一 Wi-Fi；UxPlay 为 GPL-3.0 开源，许可证随组件包附带。";
     }
 
     // 一键安装：自动下载组件包、解压到 UxPlayDir。progress 回调 0-100（-1=解压中）。
@@ -139,7 +139,10 @@ partial class MuseHelper
         string size = sizeCfg == "landscape" ? "1920x1080" : (sizeCfg == "portrait" ? "1080x1920" : "720x1280");
         // 音频默认关：-as 0 是 UxPlay 的「关音频，只留视频流」；开了才走 wasapi2sink 输出到 Windows。
         string audio = AirPlayCfg("airplay_audio", "off") == "on" ? "-as wasapi2sink " : "-as 0 ";
-        return dec + audio + sync + "-s " + size + "@" + fps + " -fps " + fps + " -reset 0";
+        // -h265：开启 ScreenMultiCodec（HEVC，最高 4K）；UxPlay 会为 h265 另建一条管线并把
+        // 管线里的 h264 解码器名换成 h265（d3d11h264dec → d3d11h265dec）。
+        string h265 = AirPlayCfg("airplay_h265", "off") == "on" ? "-h265 " : "";
+        return h265 + dec + audio + sync + "-s " + size + "@" + fps + " -fps " + fps + " -reset 0";
     }
 
     static bool AirPlayLaunch(string extraArgs)
@@ -250,6 +253,20 @@ partial class MuseHelper
         try { Process.Start(UxPlayDownloadUrl); } catch { }
     }
 
+    // 卸载投屏组件：若在跑先停掉，再删 uxplay 目录和下载的 zip。
+    static string AirPlayUninstall()
+    {
+        try
+        {
+            if (AirPlayRunning()) { AirPlayStop(); System.Threading.Thread.Sleep(600); }
+            if (Directory.Exists(UxPlayDir)) Directory.Delete(UxPlayDir, true);
+            string zip = Path.Combine(AppDir, "uxplay-win64.zip");
+            try { if (File.Exists(zip)) File.Delete(zip); } catch { }
+            return UxPlayInstalled() ? "卸载失败：目录还在" : "投屏组件已卸载";
+        }
+        catch (Exception ex) { return "卸载失败：" + ex.Message; }
+    }
+
     static void AirPlayOpenFolder()
     {
         try
@@ -290,18 +307,45 @@ partial class MuseHelper
         return found;
     }
 
+    // 投屏窗口尺寸（竖屏的宽×高；横屏时宽高互换）：小 420×800 / 中 480×854 / 大 540×960 / 特大 560×996 / 超大 600×1067。
+    // 默认「中」；特大按 1920×1080 屏的工作区（高 1020，留 24 边距）取最大；超大超过工作区，贴满屏幕高（会盖住任务栏）。
+    static void AirPlayWinSize(out int pw, out int ph)
+    {
+        string s = AirPlayCfg("airplay_winsize", "medium");
+        if (s == "huge") { pw = 600; ph = 1067; }
+        else if (s == "large") { pw = 540; ph = 960; }
+        else if (s == "xlarge") { pw = 560; ph = 996; }
+        else if (s == "medium") { pw = 480; ph = 854; }
+        else { pw = 420; ph = 800; }
+    }
+
+    // 投屏状态短句（投屏页状态卡用，精简版）；托盘/指令里仍用 AirPlayStatusLine()。
+    static string AirPlayStateShort()
+    {
+        if (!UxPlayInstalled()) return "未安装";
+        return AirPlayRunning() ? "运行中" : "未运行";
+    }
+
+    // 状态提示文字（跟状态同步）：状态一变就换成对应这句。
+    static string AirPlayDefaultHint()
+    {
+        if (!UxPlayInstalled()) return "点「一键安装UxPlay」下载投屏组件";
+        return AirPlayRunning() ? "投屏运行中 · 手机控制中心 → 屏幕镜像 → 选 " + AirPlayName : "投屏已停止";
+    }
+
     static void PositionUxPlayWindow(IntPtr h)
     {
         try
         {
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             bool landscape = AirPlayCfg("airplay_size", "portrait") == "landscape";
-            int width = landscape ? 800 : 420;
-            int height = landscape ? 420 : 800;
-            if (height > wa.Height - 24) { height = wa.Height - 24; width = landscape ? (int)(height * 800.0 / 420.0) : (int)(height * 420.0 / 800.0); }
-            if (width > wa.Width - 24) { width = wa.Width - 24; height = landscape ? (int)(width * 420.0 / 800.0) : (int)(width * 800.0 / 420.0); }
+            int pw, ph; AirPlayWinSize(out pw, out ph);
+            int width = landscape ? ph : pw;
+            int height = landscape ? pw : ph;
+            if (height > Screen.PrimaryScreen.Bounds.Height - 8) { height = Screen.PrimaryScreen.Bounds.Height - 8; width = landscape ? (int)(height * (double)ph / pw) : (int)(height * (double)pw / ph); }
+            if (width > wa.Width - 24) { width = wa.Width - 24; height = landscape ? (int)(width * (double)pw / ph) : (int)(width * (double)ph / pw); }
             int x = wa.Right - width - 12;
-            int y = wa.Top + (wa.Height - height) / 2;
+            int y = Math.Max(Screen.PrimaryScreen.Bounds.Top, wa.Top + (wa.Height - height) / 2);
             SetWindowPos(h, IntPtr.Zero, x, y, width, height, 0x0004 /*SWP_NOZORDER*/ | 0x0010 /*SWP_NOACTIVATE*/);
         }
         catch { }
@@ -391,7 +435,8 @@ partial class MuseHelper
                     try { AirPlayEnsureTopmost(h); } catch { }
                     try { AirPlayEnsureTitle(h); } catch { }
                     try { AirPlayEnsureIcon(h); } catch { }
-                    try { AirPlayAdaptOrientation(h); } catch { }
+                    if (AirPlayCfg("airplay_auto_orient", "on") == "on")
+                        try { AirPlayAdaptOrientation(h); } catch { }
                 }
             }
             catch { }
@@ -501,7 +546,27 @@ partial class MuseHelper
         if (!GetWindowRect(h, out wr)) return;
         int w = wr.Right - wr.Left, hh = wr.Bottom - wr.Top;
         bool landscape = UxPlayContentIsLandscape(h);
-        int tw = landscape ? 800 : 420, th = landscape ? 420 : 800;
+        int pw, ph; AirPlayWinSize(out pw, out ph);
+        int tw = landscape ? ph : pw, th = landscape ? pw : ph;
+        if (Math.Abs(w - tw) <= 2 && Math.Abs(hh - th) <= 2) return;
+        int x = wr.Left, y = wr.Top;
+        Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+        if (x + tw > wa.Right) x = Math.Max(wa.Left, wa.Right - tw);
+        if (y + th > wa.Bottom) y = Math.Max(wa.Top, wa.Bottom - th);
+        SetWindowPos(h, IntPtr.Zero, x, y, tw, th, 0x0004 /*SWP_NOZORDER*/ | 0x0010 /*SWP_NOACTIVATE*/);
+    }
+
+    // 改了「窗口尺寸」设置后立即套到当前窗口：方向按窗口现有形状（宽>高=横屏）保持，位置不动（越界才钳一下）。
+    static void AirPlayApplyWindowSize()
+    {
+        IntPtr h = FindUxPlayWindow();
+        if (h == IntPtr.Zero) return;
+        WINRECT wr;
+        if (!GetWindowRect(h, out wr)) return;
+        int w = wr.Right - wr.Left, hh = wr.Bottom - wr.Top;
+        bool landscape = w > hh;
+        int pw, ph; AirPlayWinSize(out pw, out ph);
+        int tw = landscape ? ph : pw, th = landscape ? pw : ph;
         if (Math.Abs(w - tw) <= 2 && Math.Abs(hh - th) <= 2) return;
         int x = wr.Left, y = wr.Top;
         Rectangle wa = Screen.PrimaryScreen.WorkingArea;

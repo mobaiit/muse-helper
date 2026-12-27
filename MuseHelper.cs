@@ -352,6 +352,8 @@ partial class MuseHelper
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
+    static string LatestNotes = null;        // 最新版本的更新内容（release body）
+    static string LatestReleaseUrl = null;   // 最新版本的 release 页面地址
     static string NotifiedVersion = null;
     // 更新/首次安装后首次启动要弹的提示文案，窗口显示后清掉
     static string PendingStartupToast = null;
@@ -516,11 +518,17 @@ partial class MuseHelper
             tray.Text = "Muse小助手 v" + Version + " 空闲";
             TrayRef = tray;
             tray.Visible = true;
+            // 左键单击托盘图标 → 直接打开/激活主窗口（右键仍弹菜单）
+            tray.MouseClick += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) ShowMainWindow();
+            };
             var menu = new ContextMenuStrip();
-            menu.Font = UiTheme.MenuFont; // 托盘菜单=正文类 10.5pt
-            var statusItem = new ToolStripMenuItem("Muse小助手 v" + Version + " 空闲");
-            statusItem.Enabled = false;
-            menu.Items.Add(statusItem);
+            menu.Font = UiTheme.MenuFont;
+            var openItem = new ToolStripMenuItem("打开主窗口");
+            openItem.Click += delegate { ShowMainWindow(); };
+            menu.Items.Add(openItem);
+            menu.Items.Add(new ToolStripSeparator());
             var pauseItem = new ToolStripMenuItem("暂停执行指令");
             pauseItem.Checked = Paused;
             pauseItem.Click += delegate
@@ -532,80 +540,20 @@ partial class MuseHelper
                     Paused ? "已暂停，指令会排队等着，不执行" : "已恢复执行指令", ToolTipIcon.Info);
             };
             menu.Items.Add(pauseItem);
-            var modeMenu = new ToolStripMenuItem("工作模式");
-            var modeMqttItem = new ToolStripMenuItem("MQTT 模式");
-            var modeFileItem = new ToolStripMenuItem("文件模式");
-            modeMenu.DropDownItems.Add(modeMqttItem);
-            modeMenu.DropDownItems.Add(modeFileItem);
-            menu.Items.Add(modeMenu);
-            Action<string> traySwitchMode = delegate(string target)
+            var airplayToggleItem = new ToolStripMenuItem("启动投屏");
+            airplayToggleItem.Click += delegate
             {
-                if (target == WorkMode) return;
-                if (target == "mqtt")
+                var th = new Thread(new ThreadStart(delegate
                 {
-                    string why;
-                    if (!MqttConfigured(out why))
-                    {
-                        MessageBox.Show("MQTT 还没配置好（" + why + "），先打开主窗口去「MQTT 设置」页填好再切。",
-                            "Muse小助手", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        ShowMainWindow();
-                        return;
-                    }
-                }
-                string other = target == "mqtt" ? "文件通道" : "MQTT 连接";
-                var r = MessageBox.Show(
-                    "切换到" + (target == "mqtt" ? "MQTT 模式" : "文件模式") + "？\r\n" +
-                    "正在执行的指令会先跑完，之后" + other + "立即关闭，两种模式只能选一种。",
-                    "Muse小助手", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
-                if (r != DialogResult.OK) return;
-                DoModeSwitchAsync(target, delegate(string msg)
-                {
-                    try { tray.ShowBalloonTip(4000, "Muse小助手", msg, ToolTipIcon.Info); } catch { }
-                });
-            };
-            modeMqttItem.Click += delegate { traySwitchMode("mqtt"); };
-            modeFileItem.Click += delegate { traySwitchMode("file"); };
-            tray.DoubleClick += delegate { ShowMainWindow(); };
-            var settingsMenu = new ToolStripMenuItem("设置");
-            var autostartItem = new ToolStripMenuItem("开机自启");
-            AutostartItemRef = autostartItem;
-            autostartItem.Checked = AutostartCache;
-            RefreshAutostartCache();
-            autostartItem.Click += delegate
-            {
-                AutostartGen++;
-                bool turnOn = !AutostartCache;
-                AutostartCache = turnOn;
-                autostartItem.Checked = turnOn;
-                var toggleThread = new Thread(new ThreadStart(delegate
-                {
-                    SetAutostart(turnOn);
-                    RefreshAutostartCache();
+                    string r;
+                    try { r = AirPlayRunning() ? AirPlayStop() : AirPlayStart(); }
+                    catch (Exception ex) { r = "失败：" + ex.Message; }
+                    tray.ShowBalloonTip(4000, "投屏", r, ToolTipIcon.Info);
                 }));
-                toggleThread.IsBackground = true;
-                toggleThread.Start();
-                tray.ShowBalloonTip(3000, "Muse小助手", turnOn ? "开机自启已开启" : "开机自启已关闭，下次登录不会自动运行", ToolTipIcon.Info);
+                th.IsBackground = true;
+                th.Start();
             };
-            settingsMenu.DropDownItems.Add(autostartItem);
-            var autoUpdateItem = new ToolStripMenuItem("自动更新");
-            autoUpdateItem.Checked = AutoUpdateEnabled();
-            autoUpdateItem.Click += delegate
-            {
-                bool turnOn = !AutoUpdateEnabled();
-                SetAutoUpdate(turnOn);
-                autoUpdateItem.Checked = turnOn;
-                tray.ShowBalloonTip(3000, "Muse小助手", turnOn ? "自动更新已开启，有新版会静默切换" : "自动更新已关闭，只提示不自动装", ToolTipIcon.Info);
-            };
-            settingsMenu.DropDownItems.Add(autoUpdateItem);
-            var openItem = new ToolStripMenuItem("打开主窗口");
-            openItem.Click += delegate { ShowMainWindow(); };
-            menu.Items.Add(openItem);
-            var mqttItem = new ToolStripMenuItem("MQTT 设置…");
-            mqttItem.Click += delegate { ShowMainWindow(); };
-            menu.Items.Add(mqttItem);
-            var esp32Item = new ToolStripMenuItem("ESP32：未连接");
-            esp32Item.Enabled = false;
-            menu.Items.Add(esp32Item);
+            menu.Items.Add(airplayToggleItem);
             var esp32PairItem = new ToolStripMenuItem("ESP32 一键连接");
             esp32PairItem.Click += delegate
             {
@@ -626,60 +574,13 @@ partial class MuseHelper
                 th.Start();
             };
             menu.Items.Add(esp32PairItem);
-            var airplayItem = new ToolStripMenuItem("投屏：未安装组件");
-            airplayItem.Enabled = false;
-            menu.Items.Add(airplayItem);
-            var airplayToggleItem = new ToolStripMenuItem("启动投屏");
-            airplayToggleItem.Click += delegate
-            {
-                var th = new Thread(new ThreadStart(delegate
-                {
-                    string r;
-                    try { r = AirPlayRunning() ? AirPlayStop() : AirPlayStart(); }
-                    catch (Exception ex) { r = "失败：" + ex.Message; }
-                    tray.ShowBalloonTip(4000, "投屏", r, ToolTipIcon.Info);
-                }));
-                th.IsBackground = true;
-                th.Start();
-            };
-            menu.Items.Add(airplayToggleItem);
-            // 投屏窗口两项：置顶（勾选开关）与复位位置/大小，运行中即时生效，不用开主窗口。
-            var airplayTopItem = new ToolStripMenuItem("投屏窗口置顶");
-            airplayTopItem.Click += delegate
-            {
-                bool on = AirPlayCfg("airplay_topmost", "off") != "on";
-                WriteConfigValue("airplay_topmost", on ? "on" : "off");
-                AirPlayApplyTopmost(on);
-            };
-            menu.Items.Add(airplayTopItem);
-            var airplayResetItem = new ToolStripMenuItem("复位投屏窗口");
-            airplayResetItem.Click += delegate
-            {
-                tray.ShowBalloonTip(3000, "投屏", AirPlayResetWindow(), ToolTipIcon.Info);
-            };
-            menu.Items.Add(airplayResetItem);
-            var checkItem = new ToolStripMenuItem("检查更新");
-            checkItem.Click += delegate { CheckForUpdate(true); };
-            settingsMenu.DropDownItems.Add(checkItem);
-            menu.Items.Add(settingsMenu);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("退出小助手", null, delegate { tray.Visible = false; Environment.Exit(0); });
             menu.Opening += delegate
             {
-                autostartItem.Checked = AutostartCache;
-                autoUpdateItem.Checked = AutoUpdateEnabled();
-                checkItem.Text = LatestVersion != null ? ("有新版 v" + LatestVersion + "，点此更新") : "检查更新";
                 pauseItem.Checked = Paused;
-                modeMqttItem.Checked = WorkMode == "mqtt";
-                modeFileItem.Checked = WorkMode == "file";
-                esp32Item.Text = "ESP32：" + Esp32StatusLine();
-                airplayItem.Text = "投屏：" + AirPlayStatusLine();
                 airplayToggleItem.Text = AirPlayRunning() ? "停止投屏" : "启动投屏";
-                airplayTopItem.Checked = AirPlayCfg("airplay_topmost", "off") == "on";
-                airplayTopItem.Enabled = AirPlayRunning();
-                airplayResetItem.Enabled = AirPlayRunning();
-                statusItem.Text = "Muse小助手 v" + Version + " " + CurrentState +
-                    (LastCommandDesc.Length > 0 ? "｜上条 " + LastCommandTime + " " + LastCommandDesc : "");
             };
-            menu.Items.Add("退出小助手", null, delegate { tray.Visible = false; Environment.Exit(0); });
             tray.ContextMenuStrip = menu;
             try { string bak = Application.ExecutablePath + ".bak"; if (File.Exists(bak)) File.Delete(bak); } catch { }
             var updateTimer = new System.Windows.Forms.Timer();
@@ -883,6 +784,8 @@ partial class MuseHelper
                 string latest = null;
                 string downloadUrl = null;
                 string digest = null;
+                string notes = null;
+                string htmlUrl = null;
                 try
                 {
                     string json;
@@ -890,7 +793,7 @@ partial class MuseHelper
                     {
                         wc.Headers.Add("User-Agent", "MuseHelper/" + Version);
                         wc.Headers.Add("Accept", "application/vnd.github+json");
-                        json = wc.DownloadString(UpdateApi);
+                        json = Encoding.UTF8.GetString(wc.DownloadData(UpdateApi));   // 按 UTF-8 解码，避免中文更新内容乱码导致 body 解析失败
                     }
                     var tagMatch = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"");
                     if (tagMatch.Success) latest = tagMatch.Groups[1].Value;
@@ -898,8 +801,12 @@ partial class MuseHelper
                         downloadUrl = m.Groups[1].Value;
                     var digestMatch = Regex.Match(json, "\"digest\"\\s*:\\s*\"sha256:([0-9a-fA-F]+)\"");
                     if (digestMatch.Success) digest = digestMatch.Groups[1].Value.ToLowerInvariant();
+                    var bodyMatch = Regex.Match(json, "\"body\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+                    if (bodyMatch.Success) notes = JsonUnescape(bodyMatch.Groups[1].Value);
+                    var urlMatch = Regex.Match(json, "\"html_url\"\\s*:\\s*\"([^\"]+)\"");
+                    if (urlMatch.Success) htmlUrl = urlMatch.Groups[1].Value;
                 }
-                catch { latest = null; downloadUrl = null; digest = null; }
+                catch (Exception ex) { latest = null; downloadUrl = null; digest = null; notes = null; htmlUrl = null; Log("update api failed: " + ex.Message); }
                 if (latest == null || downloadUrl == null)
                 {
                     // api.github.com 未登录限流 60 次/小时/IP，走代理共享出口很容易 403。
@@ -920,18 +827,22 @@ partial class MuseHelper
                     digest = null;
                 }
 
+                if (htmlUrl == null) htmlUrl = "https://github.com/mobaiit/muse-helper/releases/tag/v" + latest;
+                LatestNotes = notes;
+                LatestReleaseUrl = htmlUrl;
+
                 // v1.3.0 起改为只升级到更高的版本号：自定义界面版不会被旧 Release 反向覆盖。
                 if (CompareVersions(latest, Version) <= 0)
                 {
                     LatestVersion = null;
-                    if (manual) ShowUpdateMessage("已经是最新版 v" + Version + "。");
+                    if (manual) ShowUpdateDialog(latest, notes, htmlUrl, false);
                     return;
                 }
                 LatestVersion = latest;
 
                 if (manual)
                 {
-                    if (ConfirmUpdate(latest)) ApplyUpdate(latest, downloadUrl, digest);
+                    if (ShowUpdateDialog(latest, notes, htmlUrl, true)) ApplyUpdate(latest, downloadUrl, digest);
                 }
                 else if (AutoUpdateEnabled())
                 {
@@ -951,6 +862,35 @@ partial class MuseHelper
         }));
         thread.IsBackground = true;
         thread.Start();
+    }
+
+    // GitHub release JSON 字符串反转义（\n \r \t \" \\ \uXXXX 等）
+    static string JsonUnescape(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        var sb = new StringBuilder();
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c != '\\' || i + 1 >= s.Length) { sb.Append(c); continue; }
+            char n = s[++i];
+            if (n == 'n') sb.Append('\n');
+            else if (n == 'r') sb.Append('\r');
+            else if (n == 't') sb.Append('\t');
+            else if (n == '"') sb.Append('"');
+            else if (n == '\\') sb.Append('\\');
+            else if (n == '/') sb.Append('/');
+            else if (n == 'b') sb.Append('\b');
+            else if (n == 'f') sb.Append('\f');
+            else if (n == 'u')
+            {
+                int code;
+                if (i + 4 < s.Length && int.TryParse(s.Substring(i + 1, 4), System.Globalization.NumberStyles.HexNumber, null, out code))
+                { sb.Append((char)code); i += 4; }
+            }
+            else sb.Append(n);
+        }
+        return sb.ToString();
     }
 
     static void ShowUpdateMessage(string text)
