@@ -22,7 +22,7 @@
 - 新增 3 秒一次的后台窗口观察线程：配置为置顶时自动保持置顶（手机重连、窗口重建后恢复）；按画面内容方向自动调整窗口大小（横屏 800×420 / 竖屏 420×800），**不移动窗口位置**（位置由用户手动控制，「复位窗口」才会拉回右侧）。
 - 许可协议由 MIT 改为 AGPL-3.0（GNU Affero General Public License v3.0）。
 - 安卓手机：ESP32 蓝牙 HID 同样可操控安卓（返回可发 `esp32 key esc`，回桌面用底部上滑手势）；投屏页与 README 增加安卓投屏推荐（手机自带「无线投屏 / 多屏互动」Miracast → Windows「连接」应用，不走 ADB）。
-- UxPlay 开源合规：组件包内 NOTICE.txt 写明 UxPlay 1.74（commit 026f9ba）与 GStreamer/FFmpeg/GLib 等库的许可、来源；新增 `THIRD-PARTY-LIBRARIES.txt`、源码包 `uxplay-win64-source.zip`（含未修改源码 + BUILD-NOTES.md + 许可文本）随 v1.3.0 release 发布；README 增加「第三方组件与许可」。
+- UxPlay 开源合规：组件包内 NOTICE.txt 写明 UxPlay 1.74（commit 026f9ba）与 GStreamer/FFmpeg/GLib 等库的许可、来源；新增 `THIRD-PARTY-LIBRARIES.txt`、源码包 `uxplay-win64-source.zip`（含未修改源码 + BUILD-NOTES.md + 许可文本）随 v1.3.7 release 发布；README 增加「第三方组件与许可」。
 - 投屏设备名与窗口标题改为 `MuseHelper-AirPlay`（窗口标题由观察线程用 `SetWindowText` 校正，替代 GStreamer 默认的 Direct3D11 renderer）；投屏窗口的标题栏/任务栏图标换成小助手图标（`WM_SETICON`）。
 
 ## v1.3.6（2026-12-27）

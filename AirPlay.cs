@@ -12,7 +12,7 @@ partial class MuseHelper
 {
     static string UxPlayDir { get { return Path.Combine(AppDir, "uxplay"); } }
     static string UxPlayExe { get { return Path.Combine(UxPlayDir, "uxplay.exe"); } }
-    const string UxPlayDownloadUrl = "https://github.com/mobaiit/muse-helper/releases/download/v1.3.0/uxplay-win64.zip";
+    const string UxPlayDownloadUrl = "https://github.com/mobaiit/muse-helper/releases/download/v1.3.7/uxplay-win64.zip";
     const string AirPlayName = "MuseHelper-AirPlay";
 
     static bool UxPlayInstalled()
