@@ -305,19 +305,52 @@ partial class MuseHelper
         catch { }
     }
 
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+
+    // 窗口置顶：运行中实时生效（SetWindowPos 改的是窗口属性，不用重启 UxPlay）。
+    // 返回是否找到了投屏窗口并已设置。
+    static bool AirPlayApplyTopmost(bool on)
+    {
+        try
+        {
+            IntPtr h = FindUxPlayWindow();
+            if (h == IntPtr.Zero) return false;
+            SetWindowPos(h, on ? new IntPtr(-1) : new IntPtr(-2), 0, 0, 0, 0,
+                0x0001 /*SWP_NOSIZE*/ | 0x0002 /*SWP_NOMOVE*/ | 0x0010 /*SWP_NOACTIVATE*/);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    // 复位窗口：拉回主屏右侧、默认大小（竖屏 420×800 / 横屏 800×420）。不重启投屏、不断流。
+    static string AirPlayResetWindow()
+    {
+        IntPtr h = FindUxPlayWindow();
+        if (h == IntPtr.Zero)
+            return AirPlayRunning() ? "投屏窗口还没出现（手机连上后才出现）" : "投屏没在运行";
+        try { if (IsIconic(h)) ShowWindow(h, 9); } catch { }   // SW_RESTORE
+        PositionUxPlayWindow(h);
+        try { SetForegroundWindow(h); } catch { }
+        return "投屏窗口已复位到屏幕右侧、默认大小";
+    }
+
     static void DockUxPlayWindowRight()
     {
         System.Threading.ThreadPool.QueueUserWorkItem(delegate
         {
             try
             {
-                for (int i = 0; i < 60; i++)
+                // 等窗口出现（手机连上后才出现）：最多等 180 秒；找到后定位，并把
+                // 窗口置顶设置应用一次（不持续强制，之后靠设置切换实时改）。
+                for (int i = 0; i < 180; i++)
                 {
                     if (!AirPlayRunning()) return;
                     IntPtr h = FindUxPlayWindow();
                     if (h != IntPtr.Zero)
                     {
                         PositionUxPlayWindow(h);
+                        if (AirPlayCfg("airplay_topmost", "off") == "on") AirPlayApplyTopmost(true);
                         System.Threading.Thread.Sleep(2000);
                         h = FindUxPlayWindow();
                         if (h != IntPtr.Zero) PositionUxPlayWindow(h);

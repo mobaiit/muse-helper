@@ -1889,6 +1889,14 @@ partial class MuseHelper
         airFolderBtn.Click += delegate { AirPlayOpenFolder(); };
         airCard.Controls.Add(airFolderBtn);
 
+        var airResetBtn = new ModernButton();
+        airResetBtn.Kind = ButtonKind.Secondary;
+        airResetBtn.Text = "复位窗口";
+        airResetBtn.Location = new Point(682, 140);
+        airResetBtn.Size = new Size(130, 42);
+        airResetBtn.Click += delegate { lblAirResult.Text = AirPlayResetWindow(); };
+        airCard.Controls.Add(airResetBtn);
+
         // 投屏配置（UxPlay 本身没有界面，只有命令行参数；这里可调并保存，下次启动生效）
         var airCfgCard = new CardPanel();
         airCfgCard.Location = new Point(28, 308);
@@ -1953,6 +1961,22 @@ partial class MuseHelper
             lblAirResult.Text = "投屏音频已保存，下次启动投屏生效";
         };
 
+        // 窗口置顶：第二行（投屏音频右边）。跟其它命令行参数不同，这个是窗口属性，
+        // 切换时立即对正在投屏的窗口生效（SetWindowPos），不重启投屏。
+        var cbTopmost = airCfgCombo("窗口置顶", new string[] { "关闭（推荐）", "开启" }, "airplay_topmost", 262, 118);
+        cbTopmost.SelectedIndex = AirPlayCfg("airplay_topmost", "off") == "on" ? 1 : 0;
+        bool topmostSyncing = false;   // refresh 同步托盘改动时置位，避免回写
+        cbTopmost.SelectedIndexChanged += delegate
+        {
+            if (topmostSyncing) return;
+            bool on = cbTopmost.SelectedIndex == 1;
+            WriteConfigValue("airplay_topmost", on ? "on" : "off");
+            bool applied = AirPlayApplyTopmost(on);
+            lblAirResult.Text = on
+                ? (applied ? "投屏窗口已置顶" : "已开启窗口置顶，投屏窗口出现后生效")
+                : (applied ? "投屏窗口已取消置顶" : "已关闭窗口置顶");
+        };
+
         var lblAirGuide = UiLabel(AirPlayGuideText(), UiTheme.Body, UiTheme.SubText, 28, 524, false);
         lblAirGuide.Size = new Size(innerW, 110);
         pageAirPlay.Controls.Add(lblAirGuide);
@@ -1988,6 +2012,14 @@ partial class MuseHelper
             if (!Esp32IsConnecting() && esp32BusyKind != "connect") esp32Cancelling = false;
             esp32ApplyButtons();
             lblAirState.Text = AirPlayStatusLine();
+            // 托盘菜单也能改「窗口置顶」，这里把下拉框同步成配置里的值（改值时不再回写）
+            bool topCfg = AirPlayCfg("airplay_topmost", "off") == "on";
+            if ((cbTopmost.SelectedIndex == 1) != topCfg)
+            {
+                topmostSyncing = true;
+                cbTopmost.SelectedIndex = topCfg ? 1 : 0;
+                topmostSyncing = false;
+            }
             int queue = WorkMode == "mqtt" ? MqttQueueCount : PendingQueueFiles().Length;
 
             // 工作模式卡与指标卡随模式变

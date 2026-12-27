@@ -643,6 +643,21 @@ partial class MuseHelper
                 th.Start();
             };
             menu.Items.Add(airplayToggleItem);
+            // 投屏窗口两项：置顶（勾选开关）与复位位置/大小，运行中即时生效，不用开主窗口。
+            var airplayTopItem = new ToolStripMenuItem("投屏窗口置顶");
+            airplayTopItem.Click += delegate
+            {
+                bool on = AirPlayCfg("airplay_topmost", "off") != "on";
+                WriteConfigValue("airplay_topmost", on ? "on" : "off");
+                AirPlayApplyTopmost(on);
+            };
+            menu.Items.Add(airplayTopItem);
+            var airplayResetItem = new ToolStripMenuItem("复位投屏窗口");
+            airplayResetItem.Click += delegate
+            {
+                tray.ShowBalloonTip(3000, "投屏", AirPlayResetWindow(), ToolTipIcon.Info);
+            };
+            menu.Items.Add(airplayResetItem);
             var checkItem = new ToolStripMenuItem("检查更新");
             checkItem.Click += delegate { CheckForUpdate(true); };
             settingsMenu.DropDownItems.Add(checkItem);
@@ -658,6 +673,9 @@ partial class MuseHelper
                 esp32Item.Text = "ESP32：" + Esp32StatusLine();
                 airplayItem.Text = "投屏：" + AirPlayStatusLine();
                 airplayToggleItem.Text = AirPlayRunning() ? "停止投屏" : "启动投屏";
+                airplayTopItem.Checked = AirPlayCfg("airplay_topmost", "off") == "on";
+                airplayTopItem.Enabled = AirPlayRunning();
+                airplayResetItem.Enabled = AirPlayRunning();
                 statusItem.Text = "Muse小助手 v" + Version + " " + CurrentState +
                     (LastCommandDesc.Length > 0 ? "｜上条 " + LastCommandTime + " " + LastCommandDesc : "");
             };
