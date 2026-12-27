@@ -55,9 +55,8 @@ partial class MuseHelper
         l.Font = font;
         l.ForeColor = fore;
         l.BackColor = Color.Transparent;
-        // GDI TextRenderer 绘制时首字左轴承会落在标签边界外被裁
-        // （副标题「配」、状态「已」左端被切）；全标签改 GDI+ 兼容绘制根治。
-        l.UseCompatibleTextRendering = true;
+        // 用默认 GDI 文本渲染（清晰工整）；GDI+ 兼容绘制会发虚。
+        l.UseCompatibleTextRendering = false;
         l.AutoSize = autoSize;
         l.Location = new Point(x, y);
         return l;
@@ -91,6 +90,8 @@ partial class MuseHelper
                 WriteConfigValue("win_state", "small");
                 WriteConfigValue("win_x", form.Location.X.ToString());
                 WriteConfigValue("win_y", form.Location.Y.ToString());
+                WriteConfigValue("win_w", form.ClientSize.Width.ToString());
+                WriteConfigValue("win_h", form.ClientSize.Height.ToString());
             }
         }
         catch { }
@@ -111,15 +112,21 @@ partial class MuseHelper
         var form = new Form();
         MainFormRef = form;
         form.Text = "Muse小助手";
-        // 双界面：设计尺寸 1280x896；小窗口固定 1120x784（0.875 倍，每页一屏装下），
-        // 放大即最大化全屏。禁用拖拽自由缩放，最大化/还原按钮与双击标题栏切换两态。
+        // 普通可调整窗口：默认 1120x784 客户区，可拖拽改大小 / 最大化 / 吸附；
+        // 布局按设计坐标（1280x896）等比缩放到当前客户区（见 applyLayout），字号固定不缩放。
         int savedX = int.MinValue, savedY = int.MinValue;
         int.TryParse(ReadConfigValue("win_x"), out savedX);
         int.TryParse(ReadConfigValue("win_y"), out savedY);
+        int savedW = SmallWinW, savedH = SmallWinH;
+        int.TryParse(ReadConfigValue("win_w"), out savedW);
+        int.TryParse(ReadConfigValue("win_h"), out savedH);
+        if (savedW < SmallWinW) savedW = SmallWinW;
+        if (savedH < SmallWinH) savedH = SmallWinH;
         bool startFull = ReadConfigValue("win_state") == "full";
-        form.ClientSize = new Size(SmallWinW, SmallWinH);
+        form.ClientSize = new Size(savedW, savedH);
         form.StartPosition = FormStartPosition.CenterScreen;
-        form.FormBorderStyle = FormBorderStyle.FixedSingle;
+        form.FormBorderStyle = FormBorderStyle.Sizable;
+        form.MinimumSize = new Size(1136, 823);
         form.MaximizeBox = true;
         form.MinimizeBox = true;
         form.BackColor = UiTheme.Bg;
@@ -626,7 +633,7 @@ partial class MuseHelper
         emqxBtn.Text = "EMQX Cloud";
         emqxBtn.Glyph = "\uE753";
         emqxBtn.Location = new Point(192, 20);
-        emqxBtn.Size = new Size(160, 38);
+        emqxBtn.Size = new Size(180, 38);
         channelCard.Controls.Add(emqxBtn);
         // 是否启用 MQTT 由工作模式决定（运行状态页二选一），这里不再放开关。
         var mqttStateTag = new TagLabel();
@@ -1319,18 +1326,18 @@ partial class MuseHelper
         // 说明卡：这页干嘛的，大白话
         var esp32IntroCard = new CardPanel();
         esp32IntroCard.Location = new Point(28, 68);
-        esp32IntroCard.Size = new Size(innerW, 84);
+        esp32IntroCard.Size = new Size(innerW, 100);
         pageEsp32.Controls.Add(esp32IntroCard);
         var esp32Intro = UiLabel(
             "这页管电脑和 ESP32 板子的蓝牙连接。板子是座桥：Muse 的指令经小助手发给板子，板子再以蓝牙鼠标键盘操作你的 iPhone。" +
             "板子没连上，Muse 就动不了手机。手机和板子的配对在板子屏幕上做，不在这页。板子断线后小助手最多自动重连 3 次，失败就停，点连接可手动重试。",
             UiTheme.Body, UiTheme.SubText, 22, 16, false);
-        esp32Intro.Size = new Size(innerW - 44, 56);
+        esp32Intro.Size = new Size(innerW - 44, 72);
         esp32IntroCard.Controls.Add(esp32Intro);
 
         // ---- 状态面板：只看，不操作 ----
         var esp32StatusCard = new CardPanel();
-        esp32StatusCard.Location = new Point(28, 164);
+        esp32StatusCard.Location = new Point(28, 180);
         esp32StatusCard.Size = new Size(innerW, 168);
         pageEsp32.Controls.Add(esp32StatusCard);
         esp32StatusCard.Controls.Add(UiLabel("状态面板", UiTheme.H3, UiTheme.Muted, 22, 16, true));
@@ -1346,7 +1353,7 @@ partial class MuseHelper
 
         // ---- 控制面板：自动扫描 / 选择 / 操作 ----
         var esp32Card = new CardPanel();
-        esp32Card.Location = new Point(28, 348);
+        esp32Card.Location = new Point(28, 364);
         esp32Card.Size = new Size(innerW, 300);
         pageEsp32.Controls.Add(esp32Card);
         esp32Card.Controls.Add(UiLabel("控制面板", UiTheme.H3, UiTheme.Muted, 22, 16, true));
@@ -1885,17 +1892,17 @@ partial class MuseHelper
         // 投屏配置（UxPlay 本身没有界面，只有命令行参数；这里可调并保存，下次启动生效）
         var airCfgCard = new CardPanel();
         airCfgCard.Location = new Point(28, 308);
-        airCfgCard.Size = new Size(innerW, 150);
+        airCfgCard.Size = new Size(innerW, 196);
         pageAirPlay.Controls.Add(airCfgCard);
         airCfgCard.Controls.Add(UiLabel("投屏设置（改完下次启动生效）", UiTheme.H3, UiTheme.Muted, 22, 18, true));
 
-        Func<string, string[], string, int, ComboBox> airCfgCombo = delegate(string label, string[] items, string key, int x)
+        Func<string, string[], string, int, int, ComboBox> airCfgCombo = delegate(string label, string[] items, string key, int x, int y)
         {
-            airCfgCard.Controls.Add(UiLabel(label, UiTheme.LabelFont, UiTheme.SubText, x, 52, true));
+            airCfgCard.Controls.Add(UiLabel(label, UiTheme.LabelFont, UiTheme.SubText, x, y, true));
             var cb = new ComboBox();
             cb.DropDownStyle = ComboBoxStyle.DropDownList;
             cb.Font = UiTheme.InputFont;
-            cb.Location = new Point(x, 82);
+            cb.Location = new Point(x, y + 30);
             cb.Size = new Size(210, 32);
             foreach (string it in items) cb.Items.Add(it);
             cb.SelectedIndex = 0;
@@ -1903,7 +1910,7 @@ partial class MuseHelper
             return cb;
         };
 
-        var cbDecode = airCfgCombo("解码方式", new string[] { "自动（推荐）", "硬件解码", "软件解码" }, "airplay_decode", 22);
+        var cbDecode = airCfgCombo("解码方式", new string[] { "自动（推荐）", "硬件解码", "软件解码" }, "airplay_decode", 22, 52);
         string decCfg = AirPlayCfg("airplay_decode", "auto");
         cbDecode.SelectedIndex = decCfg == "hw" ? 1 : (decCfg == "sw" ? 2 : 0);
         cbDecode.SelectedIndexChanged += delegate
@@ -1912,7 +1919,7 @@ partial class MuseHelper
             lblAirResult.Text = "解码方式已保存，下次启动投屏生效";
         };
 
-        var cbSync = airCfgCombo("延迟模式", new string[] { "低延迟流畅（推荐）", "音画同步（时间戳）" }, "airplay_sync", 262);
+        var cbSync = airCfgCombo("延迟模式", new string[] { "低延迟流畅（推荐）", "音画同步（时间戳）" }, "airplay_sync", 262, 52);
         cbSync.SelectedIndex = AirPlayCfg("airplay_sync", "low") == "sync" ? 1 : 0;
         cbSync.SelectedIndexChanged += delegate
         {
@@ -1920,7 +1927,7 @@ partial class MuseHelper
             lblAirResult.Text = "延迟模式已保存，下次启动投屏生效";
         };
 
-        var cbFps = airCfgCombo("帧率", new string[] { "30 fps（流畅推荐）", "60 fps" }, "airplay_fps", 502);
+        var cbFps = airCfgCombo("帧率", new string[] { "30 fps（流畅推荐）", "60 fps" }, "airplay_fps", 502, 52);
         cbFps.SelectedIndex = AirPlayCfg("airplay_fps", "30") == "60" ? 1 : 0;
         cbFps.SelectedIndexChanged += delegate
         {
@@ -1928,7 +1935,7 @@ partial class MuseHelper
             lblAirResult.Text = "帧率已保存，下次启动投屏生效";
         };
 
-        var cbSize = airCfgCombo("画面模式", new string[] { "竖屏流畅 720p（推荐）", "竖屏填满 1080p", "横屏 1080p" }, "airplay_size", 742);
+        var cbSize = airCfgCombo("画面模式", new string[] { "竖屏流畅 720p（推荐）", "竖屏填满 1080p", "横屏 1080p" }, "airplay_size", 742, 52);
         string sizeCfg = AirPlayCfg("airplay_size", "portrait720");
         cbSize.SelectedIndex = sizeCfg == "landscape" ? 2 : (sizeCfg == "portrait" ? 1 : 0);
         cbSize.SelectedIndexChanged += delegate
@@ -1937,12 +1944,21 @@ partial class MuseHelper
             lblAirResult.Text = "画面模式已保存，下次启动投屏生效";
         };
 
-        var lblAirGuide = UiLabel(AirPlayGuideText(), UiTheme.Body, UiTheme.SubText, 28, 478, false);
+        // 投屏音频：第二行，跟其它设置一样的下拉框。默认关（-as 0 只留视频流，也避免音画不同步）；想听声音再开。
+        var cbAudio = airCfgCombo("投屏音频", new string[] { "关闭（推荐）", "开启" }, "airplay_audio", 22, 118);
+        cbAudio.SelectedIndex = AirPlayCfg("airplay_audio", "off") == "on" ? 1 : 0;
+        cbAudio.SelectedIndexChanged += delegate
+        {
+            WriteConfigValue("airplay_audio", cbAudio.SelectedIndex == 1 ? "on" : "off");
+            lblAirResult.Text = "投屏音频已保存，下次启动投屏生效";
+        };
+
+        var lblAirGuide = UiLabel(AirPlayGuideText(), UiTheme.Body, UiTheme.SubText, 28, 524, false);
         lblAirGuide.Size = new Size(innerW, 110);
         pageAirPlay.Controls.Add(lblAirGuide);
         pageAirPlay.Controls.Add(UiLabel(
             "指令通道也能发：airplay start / stop / status，结果写 muse-helper-out.txt。",
-            UiTheme.Small, UiTheme.Muted, 28, 596, true));
+            UiTheme.Small, UiTheme.Muted, 28, 642, true));
 
         // 当前双界面缩放倍率（applyLayout 更新）；刷新里重摆控件必须按
         // 缩放后坐标算，否则窗口恢复时先按缩放位置渲染、刷新又按设计
@@ -2183,7 +2199,7 @@ partial class MuseHelper
         snapLayout(form, false);
 
         bool applyingLayout = false;
-        Action<bool> applyLayout = delegate(bool full)
+        Action applyLayout = delegate
         {
             if (applyingLayout) return;
             applyingLayout = true;
@@ -2191,16 +2207,17 @@ partial class MuseHelper
             {
                 int clientW = form.ClientSize.Width;
                 int clientH = form.ClientSize.Height;
-                int sidebarW = full ? 280 : 220;
+                int sidebarW = clientW >= 1500 ? 280 : 220;
                 side.Width = sidebarW;
                 double sideScale = sidebarW / 248.0;
                 double avail = clientW - sidebarW;
                 double sx = avail / 1032.0;
-                if (sx > 1.30) sx = 1.30;               // 全屏内容限宽居中，不无限拉宽
-                double offsetX = (avail - 1032.0 * sx) / 2.0;
                 double sy = clientH / 896.0;
-                layoutSx = sx; layoutSy = sy;
-                double fontScale = Math.Min(sx, sy);
+                double s = Math.Min(sx, sy);             // 等比缩放，横纵不变形
+                if (s > 1.30) s = 1.30;                 // 内容限宽居中，不无限拉宽
+                double offsetX = (avail - 1032.0 * s) / 2.0;
+                double offsetY = (clientH - 896.0 * s) / 2.0;
+                layoutSx = s; layoutSy = s;
                 form.SuspendLayout();
                 foreach (var kv in origBounds)
                 {
@@ -2208,20 +2225,23 @@ partial class MuseHelper
                     float[] o = kv.Value;
                     if (c.Dock != DockStyle.None) continue;  // content/页面/log 内框靠 Dock
                     bool sb = inSidebar.Contains(c);
-                    double cx = sb ? sideScale : sx;
+                    double cx = sb ? sideScale : s;
                     if (c is TagLabel) ((TagLabel)c).LayoutScale = cx;
+                    if (c is ModernButton) ((ModernButton)c).LayoutScale = cx;
                     double x = o[0] * cx + (!sb && pageChildren.Contains(c) ? offsetX : 0);
-                    c.Location = new Point((int)Math.Round(x), (int)Math.Round(o[1] * sy));
+                    double y = o[1] * s + (!sb && pageChildren.Contains(c) ? offsetY : 0);
+                    c.Location = new Point((int)Math.Round(x), (int)Math.Round(y));
                     bool autoSize = (c is Label) && ((Label)c).AutoSize;
                     if (!autoSize)
                         c.Size = new Size(Math.Max(1, (int)Math.Round(o[2] * cx)),
-                                          Math.Max(1, (int)Math.Round(o[3] * sy)));
+                                          Math.Max(1, (int)Math.Round(o[3] * s)));
+                    // 字号跟着布局等比缩放，但四舍五入到整数 pt（避免 12.8pt 这种发虚字号）
                     try
                     {
                         if (c.Font != null)
                         {
-                            double fs = sb ? Math.Min(sideScale, sy) : fontScale;
-                            float newSize = (float)Math.Max(6.0, o[4] * fs);
+                            double fs = sb ? Math.Min(sideScale, s) : s;
+                            float newSize = (float)Math.Max(7.0, Math.Round(o[4] * fs));
                             if (Math.Abs(c.Font.Size - newSize) > 0.01f)
                                 c.Font = new Font(c.Font.FontFamily, newSize, c.Font.Style);
                         }
@@ -2229,30 +2249,19 @@ partial class MuseHelper
                     catch { }
                 }
                 form.ResumeLayout(true);
-                // 日志字号两档：小窗口大字、全屏小字多行
-                logConsole.SetFontSize(full ? 10.5f : 12f);
+                // 日志字号两档：小窗口大字、大窗口小字多行
+                logConsole.SetFontSize(s >= 1.0 ? 10f : 12f);
             }
             finally { applyingLayout = false; }
         };
 
-        applyLayout(false);
+        applyLayout();
         form.Resize += delegate
         {
-            if (form.WindowState == FormWindowState.Maximized)
-            {
-                applyLayout(true);
-                refresh();  // 恢复当帧就同步状态，不等下一秒刷新再跳
-                SaveWindowBounds(form);
-            }
-            else if (form.WindowState == FormWindowState.Normal)
-            {
-                // 还原回小窗口固定尺寸（FixedSingle 本就不能拖拽改尺寸，这里兜底）
-                if (form.ClientSize.Width != SmallWinW || form.ClientSize.Height != SmallWinH)
-                    form.ClientSize = new Size(SmallWinW, SmallWinH);
-                applyLayout(false);
-                refresh();
-                SaveWindowBounds(form);
-            }
+            if (form.WindowState == FormWindowState.Minimized) return;
+            applyLayout();
+            refresh();  // 尺寸变了当帧就重排，不等下一秒
+            SaveWindowBounds(form);
         };
         form.Move += delegate { if (form.WindowState == FormWindowState.Normal) SaveWindowBounds(form); };
         if (savedX != int.MinValue && savedY != int.MinValue)

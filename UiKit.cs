@@ -78,35 +78,36 @@ internal static class UiTheme
     public static readonly Color LogBg = Color.FromArgb(20, 23, 31);
     public static readonly Color LogText = Color.FromArgb(200, 208, 222);
 
-    // ===== 统一字阶（设计坐标字号，双界面缩放按比例换算）=====
-    // 页面标题 19 / 展示标题 17 / 卡片标题 13 / 小节标题 12 /
-    // 字段标签·按钮·状态 pill 11 加粗 / 正文·说明 10.5 / 次要说明 10 /
-    // 输入框·下拉 11 / 导航 11 / 列表行 10.5 / 托盘菜单 10.5。
-    // 正文类不低于 10pt；日志特例小窗口 12 / 全屏 10.5（LogConsole）。
-    // 各页只引用这里的分类常量，不再散写字号。
-    public static readonly Font H1 = new Font("Microsoft YaHei UI", 19f, FontStyle.Bold);        // 页面标题
-    public static readonly Font DisplayFont = new Font("Microsoft YaHei UI", 17f, FontStyle.Bold); // 关于页名称
-    public static readonly Font H2 = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);        // 卡片标题/状态大字
-    public static readonly Font H3 = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold);        // 小节标题/指标值
-    public static readonly Font LabelFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold); // 字段标签
-    public static readonly Font ButtonFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold); // 按钮
-    public static readonly Font TagFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold);   // 状态 pill
-    public static readonly Font Body = new Font("Microsoft YaHei UI", 10.5f);                    // 正文/说明
-    public static readonly Font BodyBold = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold);  // 正文强调
-    public static readonly Font Small = new Font("Microsoft YaHei UI", 10f);                     // 次要说明
-    public static readonly Font SmallBold = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold); // 次要加粗/指标名
-    public static readonly Font InputFont = new Font("Microsoft YaHei UI", 11f);                 // 输入框/下拉
+    // ===== 统一字阶（系统默认界面字体 + 整数字号，不随窗口缩放字号）=====
+    // 字体族取系统默认界面字体（SystemFonts.MessageBoxFont = 微软雅黑 UI）；
+    // 页面标题 18 / 展示标题 16 / 卡片标题 12 / 小节标题 11 /
+    // 字段标签 10 / 按钮·状态 pill 10 加粗 / 正文·说明 10 / 次要说明 9 /
+    // 输入框·下拉 10 / 导航 10 / 列表行 10 / 托盘菜单 10。
+    // 粗体只留标题、按钮、强调；字号固定，窗口切换只缩放布局不改字号。
+    public static readonly FontFamily UiFamily = SystemFonts.MessageBoxFont.FontFamily;
+    public static readonly Font H1 = new Font(UiFamily, 18f, FontStyle.Bold);        // 页面标题
+    public static readonly Font DisplayFont = new Font(UiFamily, 16f, FontStyle.Bold); // 关于页名称
+    public static readonly Font H2 = new Font(UiFamily, 12f, FontStyle.Bold);        // 卡片标题/状态大字
+    public static readonly Font H3 = new Font(UiFamily, 11f, FontStyle.Bold);        // 小节标题/指标值
+    public static readonly Font LabelFont = new Font(UiFamily, 10f);                 // 字段标签
+    public static readonly Font ButtonFont = new Font(UiFamily, 10f, FontStyle.Bold); // 按钮
+    public static readonly Font TagFont = new Font(UiFamily, 10f, FontStyle.Bold);   // 状态 pill
+    public static readonly Font Body = new Font(UiFamily, 10f);                      // 正文/说明
+    public static readonly Font BodyBold = new Font(UiFamily, 10f, FontStyle.Bold);  // 正文强调
+    public static readonly Font Small = new Font(UiFamily, 9f);                      // 次要说明
+    public static readonly Font SmallBold = new Font(UiFamily, 9f, FontStyle.Bold);  // 次要加粗/指标名
+    public static readonly Font InputFont = new Font(UiFamily, 10f);                 // 输入框/下拉
     public static readonly Font ListFont = Body;                                                 // 列表行
     public static readonly Font DescFont = Body;                                                 // 字段说明
     public static readonly Font MenuFont = Body;                                                 // 托盘菜单
-    public static readonly Font Brand = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);     // 侧栏品牌
-    public static readonly Font BrandSub = new Font("Microsoft YaHei UI", 10f);                   // 侧栏副标题
-    public static readonly Font Nav = new Font("Microsoft YaHei UI", 11f);                       // 左侧导航
-    public static readonly Font NavBold = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold);    // 导航选中
+    public static readonly Font Brand = new Font(UiFamily, 12f, FontStyle.Bold);     // 侧栏品牌
+    public static readonly Font BrandSub = new Font(UiFamily, 9f);                   // 侧栏副标题
+    public static readonly Font Nav = new Font(UiFamily, 10f);                       // 左侧导航
+    public static readonly Font NavBold = new Font(UiFamily, 10f, FontStyle.Bold);   // 导航选中
     public static readonly Font Icon = new Font("Segoe MDL2 Assets", 12f);
-    public static readonly Font IconSmall = new Font("Segoe MDL2 Assets", 10.5f);
+    public static readonly Font IconSmall = new Font("Segoe MDL2 Assets", 10f);
     public static readonly Font IconLarge = new Font("Segoe MDL2 Assets", 15f);
-    public static readonly Font Mono = new Font("Consolas", 10.5f);                              // 日志初始（两档覆盖）
+    public static readonly Font Mono = new Font("Consolas", 10f);                    // 日志初始（两档覆盖）
 }
 
 internal static class UiDraw
@@ -265,6 +266,9 @@ internal class ModernButton : Control
     private bool pressed;
     public string Glyph = "";
     public ButtonKind Kind = ButtonKind.Secondary;
+    // 布局缩放倍率（applyLayout 更新）：图标字号跟着缩放，否则图标不缩小、
+    // 把文字挤到按钮右缘外（关于页「访问」被裁）。
+    public double LayoutScale = 1.0;
 
     public ModernButton()
     {
@@ -336,13 +340,17 @@ internal class ModernButton : Control
         TextFormatFlags mf = TextFormatFlags.NoPadding;
         // 用控件自身 Font（applyLayout 已按双界面缩放），与按钮盒子同比例
         Size ts = string.IsNullOrEmpty(Text) ? Size.Empty : TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), mf);
-        Size gs = string.IsNullOrEmpty(Glyph) ? Size.Empty : TextRenderer.MeasureText(Glyph, UiTheme.Icon, new Size(int.MaxValue, int.MaxValue), mf);
+        Font iconFont = UiTheme.Icon;
+        if (Math.Abs(LayoutScale - 1.0) > 0.01)
+            iconFont = new Font(UiTheme.Icon.FontFamily, (float)Math.Max(8.0, Math.Round(UiTheme.Icon.Size * LayoutScale)));
+        Size gs = string.IsNullOrEmpty(Glyph) ? Size.Empty : TextRenderer.MeasureText(Glyph, iconFont, new Size(int.MaxValue, int.MaxValue), mf);
         int gap = (gs.Width > 0 && ts.Width > 0) ? 8 : 0;
         int total = gs.Width + gap + ts.Width;
         int x = Math.Max(14, (Width - total) / 2); // 图标字形左轴承可能为负，留足左边距防裁切
         int cy = Height / 2;
-        if (gs.Width > 0) TextRenderer.DrawText(g, Glyph, UiTheme.Icon, new Point(x, cy - gs.Height / 2), glyphColor, mf);
+        if (gs.Width > 0) TextRenderer.DrawText(g, Glyph, iconFont, new Point(x, cy - gs.Height / 2), glyphColor, mf);
         if (ts.Width > 0) TextRenderer.DrawText(g, Text, Font, new Point(x + gs.Width + gap, cy - ts.Height / 2), fore, mf);
+        if (!ReferenceEquals(iconFont, UiTheme.Icon)) iconFont.Dispose();
     }
 }
 

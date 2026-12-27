@@ -77,14 +77,16 @@ partial class MuseHelper
             using (var pr = Process.Start(psi)) { pr.WaitForExit(); if (pr.ExitCode != 0) return "解压失败（tar 退出码 " + pr.ExitCode + "）"; }
             try { File.Delete(zip); } catch { }
             try { File.Delete(Path.Combine(UxPlayDir, "gst-registry.bin")); } catch { }
-            return UxPlayInstalled() ? "投屏组件安装完成，点「启动投屏」即可" : "解压完成但没找到 uxplay.exe，组件包可能不完整";
+            if (!UxPlayInstalled()) return "解压完成但没找到 uxplay.exe，组件包可能不完整";
+            AirPlayWriteRecommended();  // 安装后默认配置 = 推荐配置
+            return "投屏组件安装完成，点「启动投屏」即可";
         }
         catch (Exception ex) { return "安装失败：" + ex.Message; }
     }
 
     // 投屏配置（存 muse-helper-config.txt，投屏页可调，下次启动生效）：
     // airplay_decode=auto|hw|sw，airplay_fps=30|60，airplay_sync=low|sync
-    // airplay_size=portrait|portrait720|landscape
+    // airplay_size=portrait|portrait720|landscape，airplay_audio=on|off
     static string AirPlayCfg(string key, string def)
     {
         string v = ReadConfigValue(key);
@@ -109,13 +111,21 @@ partial class MuseHelper
     // 之前压到 0.1 音频缓冲太小易 underrun，恢复默认。音频显式 wasapi2sink
     // 走 Windows 低延迟音频通道。默认 720x1280@30：抖音等竖屏源多为 30fps，
     // 请求 60 只会让手机多编码、多占带宽，抖动更大。
-    static void AirPlayTuneOnce()
+    // 推荐默认配置：UxPlay 安装后 / 首次使用都写这套（fps 30、720p 竖屏、低延迟、关音频）。
+    static void AirPlayWriteRecommended()
     {
-        if (ReadConfigValue("airplay_tuned") == "1") return;
+        WriteConfigValue("airplay_decode", "auto");
         WriteConfigValue("airplay_sync", "low");
         WriteConfigValue("airplay_fps", "30");
         WriteConfigValue("airplay_size", "portrait720");
-        WriteConfigValue("airplay_tuned", "1");
+        WriteConfigValue("airplay_audio", "off");
+        WriteConfigValue("airplay_tuned", "2");
+    }
+
+    static void AirPlayTuneOnce()
+    {
+        if (ReadConfigValue("airplay_tuned") == "2") return;
+        AirPlayWriteRecommended();
     }
 
     static string AirPlayArgs(bool hw)
@@ -126,7 +136,9 @@ partial class MuseHelper
         string dec = hw ? "-vd d3d11h264dec -vc d3d11convert -vs d3d11videosink " : "-avdec ";
         string sizeCfg = AirPlayCfg("airplay_size", "portrait720");
         string size = sizeCfg == "landscape" ? "1920x1080" : (sizeCfg == "portrait" ? "1080x1920" : "720x1280");
-        return dec + "-as wasapi2sink " + sync + "-s " + size + "@" + fps + " -fps " + fps + " -reset 0";
+        // 音频默认关：-as 0 是 UxPlay 的「关音频，只留视频流」；开了才走 wasapi2sink 输出到 Windows。
+        string audio = AirPlayCfg("airplay_audio", "off") == "on" ? "-as wasapi2sink " : "-as 0 ";
+        return dec + audio + sync + "-s " + size + "@" + fps + " -fps " + fps + " -reset 0";
     }
 
     static bool AirPlayLaunch(string extraArgs)
