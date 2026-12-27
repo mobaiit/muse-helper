@@ -29,11 +29,22 @@
 | 键盘输入 | `type` 文本输入（中文走剪贴板）、`key` 组合键 |
 | 屏幕截图 | 全屏 / 区域截图，随回执返回 |
 | 命令执行 | `ps` 以管理员权限运行 PowerShell |
-| 手机操控 | 经 ESP32 板子（BLE HID）向 iPhone 发送鼠标、键盘指令 |
-| AirPlay 投屏 | 集成 UxPlay：一键安装、启停，可调解码、延迟、帧率、画面、音频、窗口置顶与窗口复位 |
+| 手机操控 | 经 ESP32 板子（BLE HID）向 iPhone / 安卓手机发送鼠标、键盘指令 |
+| AirPlay 投屏 | 集成 UxPlay：一键安装、启停，可调解码、延迟、帧率、画面、音频、窗口置顶与窗口复位（iPhone / iPad；安卓见「手机支持」） |
 | 双指令通道 | MQTT（AES 加密 + HMAC 签名）与文件通道（HMAC 签名） |
 | 自动更新 | 检查 GitHub Release，校验大小与 SHA-256 后静默替换 |
 
+## 手机支持
+
+| 手机 | 操控（ESP32 蓝牙 HID） | 看屏 / 投屏 |
+|---|---|---|
+| iPhone / iPad | 支持 | AirPlay 投屏到电脑（UxPlay，本软件「投屏」页） |
+| 安卓 | 支持（安卓原生支持蓝牙鼠标、键盘） | 用手机自带的「无线投屏 / 多屏互动」（Miracast）投到 Windows 自带的「连接」应用 |
+
+**安卓手机说明**
+
+- 操控走 ESP32 的 BLE HID 鼠标键盘：点按、滑动、输入、滚动均可用；返回键可发 `esp32 key esc`，回桌面用屏幕底部上滑手势。
+- 投屏不用 AirPlay（UxPlay 只支持苹果协议），也不走 ADB 调试通道：用 Windows 10/11 自带的「连接」应用接收安卓的 Miracast 镜像（要求无线网卡支持 Wi-Fi Direct），或使用手机厂商自带的投屏工具。
 ## 为什么需要它
 
 智能体直接操作 Windows 应用时，通常会遇到三类障碍：
@@ -159,13 +170,31 @@ csc /target:winexe /codepage:65001 /win32icon:MuseHelper.ico /r:System.Windows.F
 | `tools/` | 智能体侧客户端脚本 |
 | `assets/` | README 资源 |
 
+## 第三方组件与许可
+
+「投屏」页使用独立的开源组件 **UxPlay**（不打包进 `MuseHelper.exe`，首次使用「一键安装投屏组件」时下载到 `%LOCALAPPDATA%\MuseHelper\uxplay\`）：
+
+| 组件 | 版本 | 许可 | 源码 |
+|---|---|---|---|
+| UxPlay | 1.74（commit 026f9ba） | GPL-3.0-or-later（`lib/` 部分子目录 LGPL-2.1-or-later） | https://github.com/FDH2/UxPlay |
+| GStreamer 及插件 | 1.x（MSYS2 UCRT64） | LGPL-2.1-or-later | https://gstreamer.freedesktop.org/ |
+| FFmpeg（gst-libav） | 9.1 | LGPL / GPL | https://ffmpeg.org/ |
+| GLib | 2.90.3 | LGPL-2.1-or-later | https://gitlab.gnome.org/GNOME/glib |
+
+- 组件包内附 `LICENSE-UxPlay-GPL-3.0.txt`、`LICENSE-libgomp.txt`、`NOTICE.txt`、`THIRD-PARTY-LIBRARIES.txt`。
+- 对应源码包 [`uxplay-win64-source.zip`](https://github.com/mobaiit/muse-helper/releases/download/v1.3.0/uxplay-win64-source.zip)，与二进制组件包同处 [v1.3.0 release](https://github.com/mobaiit/muse-helper/releases/tag/v1.3.0)：UxPlay 1.74（commit 026f9ba）未修改源码 + 构建说明 `BUILD-NOTES.md` + 许可文本。
 ## 更新日志
 
 完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v1.3.7**。
 
 ## 许可证
 
-本项目以 [AGPL-3.0](LICENSE) 开源。
+本项目以 [GNU Affero General Public License v3.0（AGPL-3.0）](LICENSE) 开源。
+
+- 可自由使用、修改、分发，包括商业用途；
+- 分发修改版本，或以网络服务形式提供本软件（含修改版）时，须以 AGPL-3.0 公开相应源代码；
+- 须保留版权声明与许可声明；
+- 如不愿承担 AGPL 的开源义务，可联系作者洽谈商业授权。
 
 ## 致谢
 

@@ -1339,7 +1339,7 @@ partial class MuseHelper
         esp32IntroCard.Size = new Size(innerW, 100);
         pageEsp32.Controls.Add(esp32IntroCard);
         var esp32Intro = UiLabel(
-            "这页管电脑和 ESP32 板子的蓝牙连接。板子是座桥：Muse 的指令经小助手发给板子，板子再以蓝牙鼠标键盘操作你的 iPhone。" +
+            "这页管电脑和 ESP32 板子的蓝牙连接。板子是座桥：Muse 的指令经小助手发给板子，板子再以蓝牙鼠标键盘操作你的手机（iPhone / 安卓均可）。" +
             "板子没连上，Muse 就动不了手机。手机和板子的配对在板子屏幕上做，不在这页。板子断线后小助手最多自动重连 3 次，失败就停，点连接可手动重试。",
             UiTheme.Body, UiTheme.SubText, 22, 16, false);
         esp32Intro.Size = new Size(innerW - 44, 72);
@@ -1988,11 +1988,11 @@ partial class MuseHelper
         };
 
         var lblAirGuide = UiLabel(AirPlayGuideText(), UiTheme.Body, UiTheme.SubText, 28, 524, false);
-        lblAirGuide.Size = new Size(innerW, 110);
+        lblAirGuide.Size = new Size(innerW, 160);
         pageAirPlay.Controls.Add(lblAirGuide);
         pageAirPlay.Controls.Add(UiLabel(
             "指令通道也能发：airplay start / stop / status，结果写 muse-helper-out.txt。",
-            UiTheme.Small, UiTheme.Muted, 28, 642, true));
+            UiTheme.Small, UiTheme.Muted, 28, 700, true));
 
         // 当前双界面缩放倍率（applyLayout 更新）；刷新里重摆控件必须按
         // 缩放后坐标算，否则窗口恢复时先按缩放位置渲染、刷新又按设计

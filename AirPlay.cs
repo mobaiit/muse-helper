@@ -42,7 +42,8 @@ partial class MuseHelper
     static string AirPlayGuideText()
     {
         return "投屏组件（UxPlay）不打包在小助手里，点「一键安装投屏组件」自动下载安装。\r\n" +
-            "装完点「启动投屏」，手机控制中心 → 屏幕镜像 → 选 " + AirPlayName + "。\r\n" +
+            "iPhone / iPad：装完点「启动投屏」，控制中心 → 屏幕镜像 → 选 " + AirPlayName + "。\r\n" +
+            "安卓手机：不支持 AirPlay，请用手机自带的「无线投屏 / 多屏互动」（Miracast）投到 Windows 自带的「连接」应用（需无线网卡支持 Wi-Fi Direct）。\r\n" +
             "手机和电脑要在同一个 Wi-Fi。组件为 GPL-3.0 开源软件，许可证随组件包附带。";
     }
 
