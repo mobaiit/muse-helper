@@ -1276,7 +1276,7 @@ partial class MuseHelper
 
         var infoAbout = new CardPanel();
         infoAbout.Location = new Point(28, 278);
-        infoAbout.Size = new Size(innerW, 188);
+        infoAbout.Size = new Size(innerW, 234);
         pageAbout.Controls.Add(infoAbout);
         Func<int, string, string, UiTextLabel> aboutRow = delegate(int y, string label, string value)
         {
@@ -1291,8 +1291,10 @@ partial class MuseHelper
             delegate { openUrl("https://github.com/mobaiit/muse-helper"); });
         makeLink(aboutRow(104, "GitHub 更新", "github.com/mobaiit/muse-helper/releases"), "点击打开更新页面",
             delegate { openUrl("https://github.com/mobaiit/muse-helper/releases"); });
-        aboutRow(150, "功能介绍", "点击、打字、截图、执行命令、ESP32 连接、手机投屏");
-        for (int i = 0; i < 3; i++)
+        makeLink(aboutRow(150, "ESP32 仓库", "github.com/mobaiit/esp32-iphone-controller"), "点击打开 ESP32 板子硬件仓库",
+            delegate { openUrl("https://github.com/mobaiit/esp32-iphone-controller"); });
+        aboutRow(196, "功能介绍", "点击、打字、截图、执行命令、ESP32 连接、手机投屏");
+        for (int i = 0; i < 4; i++)
         {
             var sep = new Panel();
             sep.BackColor = UiTheme.Border;
@@ -1303,21 +1305,29 @@ partial class MuseHelper
         var repoBtn = new ModernButton();
         repoBtn.Kind = ButtonKind.Secondary;
         repoBtn.Glyph = "\uE8A7";
-        repoBtn.Text = "访问";
-        repoBtn.Location = new Point(innerW - 22 - 88, 53);
-        repoBtn.Size = new Size(88, 30);
+        repoBtn.Text = "";
+        repoBtn.Location = new Point(innerW - 22 - 44, 53);
+        repoBtn.Size = new Size(44, 30);
         repoBtn.Click += delegate { openUrl("https://github.com/mobaiit/muse-helper"); };
         infoAbout.Controls.Add(repoBtn);
         var visitBtn = new ModernButton();
         visitBtn.Kind = ButtonKind.Secondary;
         visitBtn.Glyph = "\uE8A7";
-        visitBtn.Text = "访问";
-        visitBtn.Location = new Point(innerW - 22 - 88, 99);
-        visitBtn.Size = new Size(88, 30);
+        visitBtn.Text = "";
+        visitBtn.Location = new Point(innerW - 22 - 44, 99);
+        visitBtn.Size = new Size(44, 30);
         visitBtn.Click += delegate { openUrl("https://github.com/mobaiit/muse-helper/releases"); };
         infoAbout.Controls.Add(visitBtn);
+        var esp32RepoBtn = new ModernButton();
+        esp32RepoBtn.Kind = ButtonKind.Secondary;
+        esp32RepoBtn.Glyph = "\uE8A7";
+        esp32RepoBtn.Text = "";
+        esp32RepoBtn.Location = new Point(innerW - 22 - 44, 145);
+        esp32RepoBtn.Size = new Size(44, 30);
+        esp32RepoBtn.Click += delegate { openUrl("https://github.com/mobaiit/esp32-iphone-controller"); };
+        infoAbout.Controls.Add(esp32RepoBtn);
 
-        pageAbout.Controls.Add(UiLabel("关闭窗口不会退出，小助手会继续在系统托盘运行。退出在托盘右键菜单。", UiTheme.Small, UiTheme.Muted, 28, 486, true));
+        pageAbout.Controls.Add(UiLabel("关闭窗口不会退出，小助手会继续在系统托盘运行。退出在托盘右键菜单。", UiTheme.Small, UiTheme.Muted, 28, 532, true));
 
 
         // ================= ESP32 页 =================

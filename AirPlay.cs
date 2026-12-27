@@ -13,7 +13,7 @@ partial class MuseHelper
     static string UxPlayDir { get { return Path.Combine(AppDir, "uxplay"); } }
     static string UxPlayExe { get { return Path.Combine(UxPlayDir, "uxplay.exe"); } }
     const string UxPlayDownloadUrl = "https://github.com/mobaiit/muse-helper/releases/download/v1.3.0/uxplay-win64.zip";
-    const string AirPlayName = "Muse-AirPlay";
+    const string AirPlayName = "MuseHelper-AirPlay";
 
     static bool UxPlayInstalled()
     {
@@ -388,6 +388,8 @@ partial class MuseHelper
                     IntPtr h = FindUxPlayWindow();
                     if (h == IntPtr.Zero) continue;
                     try { AirPlayEnsureTopmost(h); } catch { }
+                    try { AirPlayEnsureTitle(h); } catch { }
+                    try { AirPlayEnsureIcon(h); } catch { }
                     try { AirPlayAdaptOrientation(h); } catch { }
                 }
             }
@@ -405,6 +407,36 @@ partial class MuseHelper
         if (want == isTop) return;
         SetWindowPos(h, want ? new IntPtr(-1) : new IntPtr(-2), 0, 0, 0, 0,
             0x0001 /*SWP_NOSIZE*/ | 0x0002 /*SWP_NOMOVE*/ | 0x0010 /*SWP_NOACTIVATE*/);
+    }
+
+    // 窗口标题：GStreamer d3d11videosink 默认叫 "Direct3D11 renderer"，改成和投屏设备名一致。
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetWindowText(IntPtr hWnd, string lpString);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+
+    static void AirPlayEnsureTitle(IntPtr h)
+    {
+        var sb = new System.Text.StringBuilder(128);
+        GetWindowText(h, sb, 128);
+        if (sb.ToString() == AirPlayName) return;
+        SetWindowText(h, AirPlayName);
+    }
+
+    // 窗口图标：GStreamer 窗口默认没有小助手的图标，用 WM_SETICON 把标题栏/任务栏图标换成小助手自己的。
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+    static Icon uxIconRef;
+    static IntPtr uxIconAppliedFor = IntPtr.Zero;
+
+    static void AirPlayEnsureIcon(IntPtr h)
+    {
+        if (uxIconAppliedFor == h) return;
+        if (uxIconRef == null)
+        {
+            try { uxIconRef = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            if (uxIconRef == null) return;
+        }
+        SendMessage(h, 0x0080 /*WM_SETICON*/, (IntPtr)1 /*ICON_BIG*/, uxIconRef.Handle);
+        SendMessage(h, 0x0080 /*WM_SETICON*/, (IntPtr)0 /*ICON_SMALL*/, uxIconRef.Handle);
+        uxIconAppliedFor = h;
     }
 
     static Bitmap uxPixBmp;
