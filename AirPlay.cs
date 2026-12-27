@@ -203,6 +203,7 @@ partial class MuseHelper
         if (ok)
         {
             DockUxPlayWindowRight();
+            AirPlayStartWindowWatch();
             return "投屏已启动，手机屏幕镜像选 " + AirPlayName;
         }
         string tail = "";
@@ -361,5 +362,118 @@ partial class MuseHelper
             }
             catch { }
         });
+    }
+
+    // ===== 3 秒一次的后台观察线程：① 置顶状态与配置对齐 ② 横/竖屏画面 → 改窗口大小 =====
+    // 不移动窗口位置：位置由用户手动控制（想拖就拖），只有「复位窗口」按钮/托盘项才会拉回右侧。
+    [StructLayout(LayoutKind.Sequential)]
+    struct WINRECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out WINRECT lpRect);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hWnd, out WINRECT lpRect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+    static bool uxWatchRunning = false;
+
+    static void AirPlayStartWindowWatch()
+    {
+        if (uxWatchRunning) return;
+        uxWatchRunning = true;
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                while (AirPlayRunning())
+                {
+                    System.Threading.Thread.Sleep(3000);
+                    IntPtr h = FindUxPlayWindow();
+                    if (h == IntPtr.Zero) continue;
+                    try { AirPlayEnsureTopmost(h); } catch { }
+                    try { AirPlayAdaptOrientation(h); } catch { }
+                }
+            }
+            catch { }
+            finally { uxWatchRunning = false; }
+        });
+    }
+
+    // 置顶状态校正：配置 on 但窗口不是 TOPMOST（手机重连窗口重建后）→ 重新置顶；配置 off 但窗口是 TOPMOST → 取消。
+    static void AirPlayEnsureTopmost(IntPtr h)
+    {
+        bool want = AirPlayCfg("airplay_topmost", "off") == "on";
+        long ex = GetWindowLongPtr(h, -20 /*GWL_EXSTYLE*/).ToInt64();
+        bool isTop = (ex & 0x8 /*WS_EX_TOPMOST*/) != 0;
+        if (want == isTop) return;
+        SetWindowPos(h, want ? new IntPtr(-1) : new IntPtr(-2), 0, 0, 0, 0,
+            0x0001 /*SWP_NOSIZE*/ | 0x0002 /*SWP_NOMOVE*/ | 0x0010 /*SWP_NOACTIVATE*/);
+    }
+
+    static Bitmap uxPixBmp;
+    static byte[] uxPixBuf;
+
+    // 画面内容方向：抓客户区，找非黑像素的包围盒；宽 > 高 → 横屏画面（竖窗口里上下留黑边的那种）。
+    static bool UxPlayContentIsLandscape(IntPtr h)
+    {
+        WINRECT cr;
+        if (!GetClientRect(h, out cr)) return false;
+        int cw = cr.Right - cr.Left, ch = cr.Bottom - cr.Top;
+        if (cw <= 8 || ch <= 8) return false;
+        POINT o = new POINT();
+        if (!ClientToScreen(h, ref o)) return false;
+        try
+        {
+            if (uxPixBmp == null || uxPixBmp.Width != cw || uxPixBmp.Height != ch)
+            {
+                if (uxPixBmp != null) { uxPixBmp.Dispose(); uxPixBmp = null; }
+                uxPixBmp = new Bitmap(cw, ch, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            }
+            using (var g = Graphics.FromImage(uxPixBmp))
+                g.CopyFromScreen(o.X, o.Y, 0, 0, new Size(cw, ch));
+            var bd = uxPixBmp.LockBits(new Rectangle(0, 0, cw, ch),
+                System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            try
+            {
+                int stride = bd.Stride, need = stride * ch;
+                if (uxPixBuf == null || uxPixBuf.Length < need) uxPixBuf = new byte[need];
+                Marshal.Copy(bd.Scan0, uxPixBuf, 0, need);
+                int stepX = Math.Max(4, cw / 50), stepY = Math.Max(4, ch / 50);
+                // 跳过客户区边缘（窗口边框/圆角有零星亮像素，会把包围盒撑满整个窗口）
+                int mx = Math.Max(4, cw / 40), my = Math.Max(4, ch / 40);
+                int minX = int.MaxValue, maxX = -1, minY = int.MaxValue, maxY = -1;
+                for (int y = my; y < ch - my; y += stepY)
+                    for (int x = mx; x < cw - mx; x += stepX)
+                    {
+                        int i = y * stride + x * 4;
+                        if (uxPixBuf[i] > 20 || uxPixBuf[i + 1] > 20 || uxPixBuf[i + 2] > 20)
+                        {
+                            if (x < minX) minX = x;
+                            if (x > maxX) maxX = x;
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                        }
+                    }
+                if (maxX < 0) return false;   // 全黑：没画面，不判断
+                int bw = maxX - minX + stepX, bh = maxY - minY + stepY;
+                return bw > bh * 1.15;
+            }
+            finally { uxPixBmp.UnlockBits(bd); }
+        }
+        catch { return false; }
+    }
+
+    // 只改大小（横屏 800×420 / 竖屏 420×800），左上角位置保持不动；方向没变就不动窗口。
+    static void AirPlayAdaptOrientation(IntPtr h)
+    {
+        if (IsIconic(h)) return;
+        WINRECT wr;
+        if (!GetWindowRect(h, out wr)) return;
+        int w = wr.Right - wr.Left, hh = wr.Bottom - wr.Top;
+        bool landscape = UxPlayContentIsLandscape(h);
+        int tw = landscape ? 800 : 420, th = landscape ? 420 : 800;
+        if (Math.Abs(w - tw) <= 2 && Math.Abs(hh - th) <= 2) return;
+        int x = wr.Left, y = wr.Top;
+        Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+        if (x + tw > wa.Right) x = Math.Max(wa.Left, wa.Right - tw);
+        if (y + th > wa.Bottom) y = Math.Max(wa.Top, wa.Bottom - th);
+        SetWindowPos(h, IntPtr.Zero, x, y, tw, th, 0x0004 /*SWP_NOZORDER*/ | 0x0010 /*SWP_NOACTIVATE*/);
     }
 }

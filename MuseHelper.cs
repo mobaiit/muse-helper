@@ -696,6 +696,7 @@ partial class MuseHelper
             mqttThread.IsBackground = true;
             mqttThread.Start();
             StartEsp32AutoReconnect();
+            try { if (AirPlayRunning()) AirPlayStartWindowWatch(); } catch { }
             // 更新成功/首次安装后的第一次启动自动弹出主窗口提示新版本，
             // 靠 lastseenversion 与当前 Version 比对；版本一致的日常自启保持进托盘。
             string lastSeen = ReadConfigValue("lastseenversion");
