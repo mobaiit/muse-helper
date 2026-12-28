@@ -1909,9 +1909,9 @@ partial class MuseHelper
         airCard.Location = new Point(28, 68);
         airCard.Size = new Size(innerW, 116);
         pageAirPlay.Controls.Add(airCard);
-        var lblAirState = UiEllipsisLabel(AirPlayStateShort(), UiTheme.H2, UiTheme.Text, 22, 18, 110);
+        var lblAirState = UiEllipsisLabel(AirPlayStateShort(), UiTheme.H2, UiTheme.Text, 22, 18, 250);
         airCard.Controls.Add(lblAirState);
-        var lblAirResult = UiEllipsisLabel(AirPlayDefaultHint(), UiTheme.Body, UiTheme.SubText, 140, 20, innerW - 162);
+        var lblAirResult = UiEllipsisLabel(AirPlayDefaultHint(), UiTheme.Body, UiTheme.SubText, 292, 20, innerW - 314);
         airCard.Controls.Add(lblAirResult);
 
         ModernButton airStartBtn = null, airStopBtn = null, airUninstallBtn = null, airDlBtn = null, airFolderBtn = null, airResetBtn = null, airDiagBtn = null;
