@@ -1865,7 +1865,7 @@ partial class MuseHelper
         airStartBtn.Text = "启动/重启";
         airStartBtn.Location = new Point(22, 56);
         airStartBtn.Size = new Size(140, 42);
-        airStartBtn.Click += delegate { airRun("启动中…", delegate { return AirPlayStart(); }); };
+        airStartBtn.Click += delegate { airRun("启动/重启中…", delegate { return AirPlayRestart(); }); };
         airCard.Controls.Add(airStartBtn);
 
         var airStopBtn = new ModernButton();
@@ -2479,7 +2479,6 @@ partial class MuseHelper
         form.Move += delegate { if (form.WindowState == FormWindowState.Normal) SaveWindowBounds(form); };
         if (savedX != int.MinValue && savedY != int.MinValue)
         {
-            form.StartPosition = FormStartPosition.Manual;
             form.Location = new Point(savedX, savedY);
         }
         form.Show();
@@ -2743,20 +2742,20 @@ partial class MuseHelper
             close.Size = new Size(86, 38);
             close.Click += delegate { form.Close(); };
             card.Controls.Add(close);
-            // 水平垂直居中：显示前按主窗口所在屏幕的工作区算好 Location
-            // （无主窗口时用主屏）。不能放 Load 里设：ShowDialog 的初始
-            // 位置在 Load 之前就定好了，Load 里改 Location 不生效。
-            try
+            // 水平垂直居中：CenterParent + 以主窗口为 owner 显示，WinForms
+            // 自己处理 DPI 缩放。手算 WorkingArea 在高 DPI 下拿到的是逻辑
+            // 坐标，设到物理坐标的 Location 上会整体偏左上。无主窗口时
+            // 退回 CenterScreen。
+            if (MainFormRef != null && MainFormRef.IsHandleCreated && MainFormRef.Visible)
             {
-                Screen scr = (MainFormRef != null && MainFormRef.IsHandleCreated)
-                    ? Screen.FromControl(MainFormRef) : Screen.PrimaryScreen;
-                Rectangle wa = scr.WorkingArea;
-                form.Location = new Point(
-                    wa.Left + Math.Max(0, (wa.Width - form.Width) / 2),
-                    wa.Top + Math.Max(0, (wa.Height - form.Height) / 2));
+                form.StartPosition = FormStartPosition.CenterParent;
+                form.ShowDialog(MainFormRef);
             }
-            catch { }
-            form.ShowDialog();
+            else
+            {
+                form.StartPosition = FormStartPosition.CenterScreen;
+                form.ShowDialog();
+            }
         }
         return update;
     }

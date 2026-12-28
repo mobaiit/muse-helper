@@ -274,6 +274,19 @@ partial class MuseHelper
         catch { }
     }
 
+    // 启动/重启按钮：已在运行就先停、等进程退出干净再启动（真重启，
+    // 顺带应用最新投屏参数）；未运行就是普通启动。
+    static string AirPlayRestart()
+    {
+        if (!AirPlayRunning()) return AirPlayStart();
+        AirPlayStop();
+        for (int i = 0; i < 30 && AirPlayRunning(); i++)
+            System.Threading.Thread.Sleep(100);
+        System.Threading.Thread.Sleep(400);
+        string r = AirPlayStart();
+        return r.StartsWith("投屏已启动") ? "投屏已重启，手机屏幕镜像选 " + AirPlayName : r;
+    }
+
     static string AirPlayStop()
     {
         var ps = UxPlayProcesses();
