@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.3.9.0")]
-[assembly: AssemblyFileVersion("1.3.9.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
 
 partial class MuseHelper
 {
@@ -168,11 +168,79 @@ partial class MuseHelper
     }
 
     // 批次输出出口：MQTT 批次只进内存，文件批次写 out 文件（原逻辑）。
+    static void AtomicWriteText(string path, string text)
+    {
+        string temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(temp, text ?? "", new UTF8Encoding(false));
+            if (File.Exists(path))
+            {
+                try { File.Replace(temp, path, null); }
+                catch
+                {
+                    try { File.Delete(path); } catch { }
+                    File.Move(temp, path);
+                }
+            }
+            else File.Move(temp, path);
+        }
+        finally { try { if (File.Exists(temp)) File.Delete(temp); } catch { } }
+    }
+
+    static void AtomicWriteBytes(string path, byte[] bytes)
+    {
+        string temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllBytes(temp, bytes ?? new byte[0]);
+            if (File.Exists(path))
+            {
+                try { File.Replace(temp, path, null); }
+                catch
+                {
+                    try { File.Delete(path); } catch { }
+                    File.Move(temp, path);
+                }
+            }
+            else File.Move(temp, path);
+        }
+        finally { try { if (File.Exists(temp)) File.Delete(temp); } catch { } }
+    }
+
+    static bool TryReadStableText(string path, out string text)
+    {
+        text = null;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                FileInfo before = new FileInfo(path);
+                if (!before.Exists) return false;
+                string value;
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete))
+                using (var sr = new StreamReader(fs, Encoding.UTF8, true))
+                    value = sr.ReadToEnd();
+                FileInfo after = new FileInfo(path);
+                if (after.Exists && before.Length == after.Length &&
+                    before.LastWriteTimeUtc == after.LastWriteTimeUtc)
+                {
+                    text = value;
+                    return true;
+                }
+            }
+            catch { }
+            Thread.Sleep(40);
+        }
+        return false;
+    }
+
     static void WriteOut(string text)
     {
         LastOutText = text;
         if (BatchSource == "mqtt") return;
-        try { File.WriteAllText(Path.Combine(AppDir, "muse-helper-out.txt"), text); } catch { }
+        try { AtomicWriteText(Path.Combine(AppDir, "muse-helper-out.txt"), text); } catch { }
     }
 
     // 不打扰与托盘状态
@@ -348,13 +416,14 @@ partial class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.3.9";
+    const string Version = "1.4.0";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
     static string LatestNotes = null;        // 最新版本的更新内容（release body）
     static string LatestReleaseUrl = null;   // 最新版本的 release 页面地址
     static string NotifiedVersion = null;
+    static int UpdateCheckRunning = 0;
     // 更新/首次安装后首次启动要弹的提示文案，窗口显示后清掉
     static string PendingStartupToast = null;
     static NotifyIcon TrayRef = null;
@@ -432,7 +501,7 @@ partial class MuseHelper
         catch { ok = false; }
         try
         {
-            File.WriteAllText(Path.Combine(AppDir, "muse-helper-selftest.txt"),
+            AtomicWriteText(Path.Combine(AppDir, "muse-helper-selftest.txt"),
                 (ok ? "SELFTEST OK" : "SELFTEST FAIL") + " v" + Version + "\r\n");
         }
         catch { }
@@ -742,7 +811,7 @@ partial class MuseHelper
                 }
             }
             if (!replaced) lines.Add(key + "=" + value);
-            File.WriteAllText(ConfigFile, string.Join("\r\n", lines.ToArray()) + "\r\n");
+            AtomicWriteText(ConfigFile, string.Join("\r\n", lines.ToArray()) + "\r\n");
         }
         catch { }
     }
@@ -777,6 +846,7 @@ partial class MuseHelper
     // 检查永远做（启动时 + 每 6 小时）；开关只决定查到新版后自动装还是只提示。手动检查弹窗确认。
     static void CheckForUpdate(bool manual)
     {
+        if (Interlocked.Exchange(ref UpdateCheckRunning, 1) != 0) return;
         var thread = new Thread(new ThreadStart(delegate
         {
             // 手动检查先弹窗显示加载状态，再发网络请求填充结果
@@ -792,12 +862,14 @@ partial class MuseHelper
                 try
                 {
                     string json;
-                    using (var wc = new WebClient())
-                    {
-                        wc.Headers.Add("User-Agent", "MuseHelper/" + Version);
-                        wc.Headers.Add("Accept", "application/vnd.github+json");
-                        json = Encoding.UTF8.GetString(wc.DownloadData(UpdateApi));   // 按 UTF-8 解码，避免中文更新内容乱码导致 body 解析失败
-                    }
+                    var apiReq = (HttpWebRequest)WebRequest.Create(UpdateApi);
+                    apiReq.UserAgent = "MuseHelper/" + Version;
+                    apiReq.Accept = "application/vnd.github+json";
+                    apiReq.Timeout = 15000;
+                    apiReq.ReadWriteTimeout = 15000;
+                    using (var resp = (HttpWebResponse)apiReq.GetResponse())
+                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8, true))
+                        json = sr.ReadToEnd();
                     var tagMatch = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"");
                     if (tagMatch.Success) latest = tagMatch.Groups[1].Value;
                     foreach (Match m in Regex.Matches(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]*MuseHelper\\.exe)\""))
@@ -863,6 +935,7 @@ partial class MuseHelper
             {
                 if (manual) { FillUpdateDialog(null, null, null, false, "检查更新失败：" + ex.Message); WaitUpdateDialog(); }
             }
+            finally { Interlocked.Exchange(ref UpdateCheckRunning, 0); }
         }));
         thread.IsBackground = true;
         thread.Start();
@@ -1124,7 +1197,8 @@ partial class MuseHelper
 
     static string RunPs(string cmd, int timeoutMs)
     {
-        var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command \"" + cmd.Replace("\"", "\\\"") + "\"");
+        string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(cmd ?? ""));
+        var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -EncodedCommand " + encoded);
         psi.WorkingDirectory = AppDir;
         psi.CreateNoWindow = true;
         psi.UseShellExecute = false;
@@ -1254,12 +1328,44 @@ partial class MuseHelper
         else if (p[0] == "type" && p.Length >= 2)
         {
             string text = t.Substring(5);
-            var th = new Thread(() => { try { Clipboard.SetText(text); } catch { } });
+            IDataObject previous = null;
+            bool clipboardSet = false;
+            var th = new Thread(() =>
+            {
+                try
+                {
+                    previous = Clipboard.GetDataObject();
+                    Clipboard.SetText(text);
+                    clipboardSet = true;
+                }
+                catch { }
+            });
             th.SetApartmentState(ApartmentState.STA);
             th.Start(); th.Join();
+            if (!clipboardSet) throw new Exception("无法写入剪贴板");
             Thread.Sleep(200);
-            SendKeys.SendWait("^v");
-            MarkHelperInput();
+            try
+            {
+                SendKeys.SendWait("^v");
+                MarkHelperInput();
+            }
+            finally
+            {
+                var restore = new Thread(() =>
+                {
+                    try
+                    {
+                        if (Clipboard.ContainsText() && Clipboard.GetText() == text)
+                        {
+                            if (previous != null) Clipboard.SetDataObject(previous, true);
+                            else Clipboard.Clear();
+                        }
+                    }
+                    catch { }
+                });
+                restore.SetApartmentState(ApartmentState.STA);
+                restore.Start(); restore.Join();
+            }
         }
         else if (p[0] == "key" && p.Length >= 2)
         {
@@ -1314,15 +1420,19 @@ partial class MuseHelper
                 cx = int.Parse(q[1]); cy = int.Parse(q[2]);
                 cw = int.Parse(q[3]); ch = int.Parse(q[4]);
             }
+            if (cw <= 0 || ch <= 0) throw new Exception("截图区域宽高必须大于 0");
             using (var bmp = new Bitmap(cw, ch))
             using (var g = Graphics.FromImage(bmp))
             {
                 g.CopyFromScreen(cx, cy, 0, 0, bmp.Size);
                 int outW = region ? Math.Min(cw, 1600) : 1280;
-                int outH = region ? ch * outW / cw : 720;
+                int outH = region ? Math.Max(1, ch * outW / cw) : 720;
                 using (var small = new Bitmap(bmp, outW, outH))
                 {
-                    var enc = ImageCodecInfo.GetImageEncoders()[1];
+                    ImageCodecInfo enc = null;
+                    foreach (ImageCodecInfo item in ImageCodecInfo.GetImageEncoders())
+                        if (string.Equals(item.MimeType, "image/jpeg", StringComparison.OrdinalIgnoreCase)) { enc = item; break; }
+                    if (enc == null) throw new Exception("系统没有可用的 JPEG 编码器");
                     var par = new EncoderParameters(1);
                     par.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 80L);
                     if (BatchSource == "mqtt")
@@ -1334,7 +1444,14 @@ partial class MuseHelper
                             LastShotBase64 = Convert.ToBase64String(ms.ToArray());
                         }
                     }
-                    else small.Save(ShotFile, enc, par);
+                    else
+                    {
+                        using (var ms = new MemoryStream())
+                        {
+                            small.Save(ms, enc, par);
+                            AtomicWriteBytes(ShotFile, ms.ToArray());
+                        }
+                    }
                 }
             }
         }
@@ -1491,7 +1608,7 @@ partial class MuseHelper
                 foreach (string queueFile in PendingQueueFiles())
                 {
                     string raw;
-                    try { raw = File.ReadAllText(queueFile); } catch { continue; }
+                    if (!TryReadStableText(queueFile, out raw)) continue;
                     if (raw.Trim().Length == 0)
                     {
                         try { File.Delete(queueFile); } catch { }
@@ -1504,8 +1621,8 @@ partial class MuseHelper
                     {
                         try { File.Delete(queueFile); } catch { }
                         string rej = RejectedReceipt(queueSource);
-                        try { File.WriteAllText(Path.ChangeExtension(queueFile, ".done"), rej); } catch { }
-                        try { File.WriteAllText(DoneFile, rej); } catch { }
+                        try { AtomicWriteText(Path.ChangeExtension(queueFile, ".done"), rej); } catch { }
+                        try { AtomicWriteText(DoneFile, rej); } catch { }
                         continue;
                     }
                     raw = verifiedBody;
@@ -1523,21 +1640,22 @@ partial class MuseHelper
                     if (receipt != null)
                     {
                         string donePath = Path.ChangeExtension(queueFile, ".done");
-                        try { File.WriteAllText(donePath, receipt); } catch { }
-                        try { File.WriteAllText(DoneFile, receipt); } catch { }
+                        try { AtomicWriteText(donePath, receipt); } catch { }
+                        try { AtomicWriteText(DoneFile, receipt); } catch { }
                     }
                 }
                 // 旧指令文件同样必须带签名，无签名一律拒绝。
                 if (File.Exists(CmdFile))
                 {
-                    string raw = File.ReadAllText(CmdFile);
+                    string raw;
+                    if (!TryReadStableText(CmdFile, out raw)) continue;
                     if (raw.Trim().Length > 0)
                     {
                         string verifiedBody;
                         if (!VerifyFileChannelBatch(raw, "cmd-file", out verifiedBody))
                         {
                             try { File.WriteAllText(CmdFile, ""); } catch { }
-                            try { File.WriteAllText(DoneFile, RejectedReceipt("cmd-file")); } catch { }
+                            try { AtomicWriteText(DoneFile, RejectedReceipt("cmd-file")); } catch { }
                         }
                         else
                         {
@@ -1552,7 +1670,7 @@ partial class MuseHelper
                             try { File.WriteAllText(CmdFile, ""); } catch { }
                             string receipt = ExecuteBatch(raw, "cmd-file", processedIds);
                             if (receipt != null)
-                                File.WriteAllText(DoneFile, receipt);
+                                AtomicWriteText(DoneFile, receipt);
                         }
                         }
                     }
@@ -1750,13 +1868,13 @@ partial class MuseHelper
                 fresh.EmqxApiBase = cfg.EmqxApiBase; fresh.EmqxApiKey = cfg.EmqxApiKey; fresh.EmqxApiSecret = cfg.EmqxApiSecret;
                 fresh.EmqxDeploymentId = cfg.EmqxDeploymentId; fresh.EmqxProjectId = cfg.EmqxProjectId;
                 fresh.EmqxPlatform = cfg.EmqxPlatform; fresh.EmqxRegion = cfg.EmqxRegion;
-                File.WriteAllText(MqttConfigFile, MqttConfigToJson(fresh));
+                AtomicWriteText(MqttConfigFile, MqttConfigToJson(fresh));
                 return fresh;
             }
         }
         catch { }
         var created = NewMqttConfig();
-        try { File.WriteAllText(MqttConfigFile, MqttConfigToJson(created)); } catch { }
+        try { AtomicWriteText(MqttConfigFile, MqttConfigToJson(created)); } catch { }
         return created;
     }
 

@@ -238,19 +238,19 @@ partial class MuseHelper
         content.Controls.Add(pageStatus);
         var pageMqtt = new Panel();
         pageMqtt.Dock = DockStyle.Fill;
-        pageMqtt.AutoScroll = false;
+        pageMqtt.AutoScroll = true;
         pageMqtt.BackColor = UiTheme.Bg;
         pageMqtt.Visible = false;
         content.Controls.Add(pageMqtt);
         var pageEsp32 = new Panel();
         pageEsp32.Dock = DockStyle.Fill;
-        pageEsp32.AutoScroll = false;
+        pageEsp32.AutoScroll = true;
         pageEsp32.BackColor = UiTheme.Bg;
         pageEsp32.Visible = false;
         content.Controls.Add(pageEsp32);
         var pageAirPlay = new Panel();
         pageAirPlay.Dock = DockStyle.Fill;
-        pageAirPlay.AutoScroll = false;
+        pageAirPlay.AutoScroll = true;
         pageAirPlay.BackColor = UiTheme.Bg;
         pageAirPlay.Visible = false;
         content.Controls.Add(pageAirPlay);
@@ -339,6 +339,9 @@ partial class MuseHelper
         };
 
         Action refresh = null;
+        DateTime logStamp = DateTime.MinValue;
+        long logLength = -1;
+        bool logKnown = false;
 
         // 应用内 Toast 与模态确认（替代系统气泡/MessageBox）；窗口隐藏时才用托盘气泡兜底。
         var toastBanner = new ToastBanner();
@@ -693,6 +696,8 @@ partial class MuseHelper
         var pubDesc = UiLabel("公共 broker 连接信息。主题前缀和密钥用于加密签名，智能体读取配置文件后才能发指令；更换后旧配置立即失效。", pubDescFont, UiTheme.SubText, 22, 52, false);
         pubDesc.Size = new Size(innerW - 44, 48);
         cardConn.Controls.Add(pubDesc);
+        uiTips.SetToolTip(pubDesc, pubDesc.Text);
+        pubDesc.Text = "公共 broker 连接信息。";
         Action<string, int, int> fieldLabel = delegate(string text, int x, int y)
         {
             cardConn.Controls.Add(UiLabel(text, pubLabelFont, UiTheme.SubText, x, y, true));
@@ -771,6 +776,9 @@ partial class MuseHelper
         pubRegenBtn.Location = new Point(220, 568);
         pubRegenBtn.Size = new Size(260, 50);
         publicPanel.Controls.Add(pubRegenBtn);
+        var pubDirtyLabel = UiLabel("有未保存的修改", UiTheme.SmallBold, UiTheme.Warning, 500, 584, true);
+        pubDirtyLabel.Visible = false;
+        publicPanel.Controls.Add(pubDirtyLabel);
 
         // ---------- EMQX Cloud 面板 ----------
         // 子菜单拆分：平台配置 / 部署连接 各独占一屏，字号放大、间距松开。
@@ -816,6 +824,8 @@ partial class MuseHelper
         var emqxPlatformDesc = UiLabel("填 EMQX Cloud 的 Platform API 凭据，一键复用或创建 Serverless 部署。Key/Secret 只存本机配置，不写日志。", emqxDescFont, UiTheme.SubText, 22, 52, false);
         emqxPlatformDesc.Size = new Size(innerW - 44, 48);
         emqxCard.Controls.Add(emqxPlatformDesc);
+        uiTips.SetToolTip(emqxPlatformDesc, emqxPlatformDesc.Text);
+        emqxPlatformDesc.Text = "填写 EMQX Cloud Platform API 凭据。";
         emqxCard.Controls.Add(UiLabel("API 基础地址", emqxLabelFont, UiTheme.SubText, 22, 124, true));
         var apiBaseBox = new InputBox();
         apiBaseBox.Location = new Point(22, 156);
@@ -883,6 +893,8 @@ partial class MuseHelper
         var emqxConnDesc = UiLabel("部署的 Broker 连接信息。Broker 地址填域名不要填 IP，TLS 证书按域名校验。用户名/密码在 EMQX 控制台「访问控制 → 认证」里添加。", emqxDescFont, UiTheme.SubText, 22, 52, false);
         emqxConnDesc.Size = new Size(innerW - 44, 48);
         emqxConnCard.Controls.Add(emqxConnDesc);
+        uiTips.SetToolTip(emqxConnDesc, emqxConnDesc.Text);
+        emqxConnDesc.Text = "填写部署的 Broker 连接信息。";
         Action<string, int, int> emqxFieldLabel = delegate(string text, int x, int y)
         {
             emqxConnCard.Controls.Add(UiLabel(text, emqxLabelFont, UiTheme.SubText, x, y, true));
@@ -961,6 +973,31 @@ partial class MuseHelper
         emqxRegenBtn.Location = new Point(220, 630);
         emqxRegenBtn.Size = new Size(260, 50);
         emqxPanel.Controls.Add(emqxRegenBtn);
+        var emqxDirtyLabel = UiLabel("有未保存的修改", UiTheme.SmallBold, UiTheme.Warning, 500, 646, true);
+        emqxDirtyLabel.Visible = false;
+        emqxPanel.Controls.Add(emqxDirtyLabel);
+
+        Action markPublicDirty = delegate { pubDirtyLabel.Visible = true; };
+        Action markEmqxDirty = delegate { emqxDirtyLabel.Visible = true; };
+        pubBrokerBox.Inner.TextChanged += delegate { markPublicDirty(); };
+        pubPortBox.Inner.TextChanged += delegate { markPublicDirty(); };
+        pubUserBox.Inner.TextChanged += delegate { markPublicDirty(); };
+        pubPassBox.Inner.TextChanged += delegate { markPublicDirty(); };
+        pubTopicBox.Inner.TextChanged += delegate { markPublicDirty(); };
+        pubKeyBox.Inner.TextChanged += delegate { markPublicDirty(); };
+        pubTlsToggle.CheckedChanged += delegate { markPublicDirty(); };
+        apiBaseBox.Inner.TextChanged += delegate { markEmqxDirty(); };
+        apiKeyBox.Inner.TextChanged += delegate { markEmqxDirty(); };
+        apiSecretBox.Inner.TextChanged += delegate { markEmqxDirty(); };
+        platformBox.Inner.TextChanged += delegate { markEmqxDirty(); };
+        regionBox.Inner.TextChanged += delegate { markEmqxDirty(); };
+        emqxBrokerBox.Inner.TextChanged += delegate { markEmqxDirty(); };
+        emqxPortBox.Inner.TextChanged += delegate { markEmqxDirty(); };
+        emqxUserBox.Inner.TextChanged += delegate { markEmqxDirty(); };
+        emqxPassBox.Inner.TextChanged += delegate { markEmqxDirty(); };
+        emqxTopicBox.Inner.TextChanged += delegate { markEmqxDirty(); };
+        emqxKeyBox.Inner.TextChanged += delegate { markEmqxDirty(); };
+        emqxTlsToggle.CheckedChanged += delegate { markEmqxDirty(); };
 
         // 子页切换只显隐，不丢已填内容；保存按钮只在部署连接子页出现。
         emqxTabUi = delegate
@@ -1101,8 +1138,10 @@ partial class MuseHelper
                     noticeColor = UiTheme.Warning;
                 }
             }
-            try { File.WriteAllText(MqttConfigFile, MqttConfigToJson(next)); } catch { }
+            try { AtomicWriteText(MqttConfigFile, MqttConfigToJson(next)); } catch { }
             cfg = next;
+            pubDirtyLabel.Visible = false;
+            emqxDirtyLabel.Visible = false;
             SetMqttManualOff(false);  // 「保存并重连」是明确重连意图，解除手动断开
             RequestMqttRestart();
             toast("Muse小助手", notice,
@@ -1217,7 +1256,9 @@ partial class MuseHelper
                             emqxKeyBox.Text = result.Key;
                             platformBox.Text = result.EmqxPlatform;
                             regionBox.Text = result.EmqxRegion;
-                            try { File.WriteAllText(MqttConfigFile, MqttConfigToJson(result)); } catch { }
+                            try { AtomicWriteText(MqttConfigFile, MqttConfigToJson(result)); } catch { }
+                            pubDirtyLabel.Visible = false;
+                            emqxDirtyLabel.Visible = false;
                             SetMqttManualOff(false);
                             RequestMqttRestart();
                             toast("Muse小助手", message + "正在连接…", ToolTipIcon.Info);
@@ -2339,11 +2380,27 @@ partial class MuseHelper
             {
                 if (File.Exists(LogFile))
                 {
-                    string all = File.ReadAllText(LogFile);
-                    string tail = all.Length > 6000 ? all.Substring(all.Length - 6000) : all;
-                    logConsole.SetLog(tail);
+                    var fi = new FileInfo(LogFile);
+                    if (!logKnown || fi.Length != logLength || fi.LastWriteTimeUtc != logStamp)
+                    {
+                        string all;
+                        if (TryReadStableText(LogFile, out all))
+                        {
+                            string tail = all.Length > 6000 ? all.Substring(all.Length - 6000) : all;
+                            logConsole.SetLog(tail);
+                            logLength = fi.Length;
+                            logStamp = fi.LastWriteTimeUtc;
+                            logKnown = true;
+                        }
+                    }
                 }
-                else logConsole.SetLog("");
+                else if (logKnown)
+                {
+                    logConsole.SetLog("");
+                    logLength = -1;
+                    logStamp = DateTime.MinValue;
+                    logKnown = false;
+                }
             }
             catch { }
         };
@@ -2487,7 +2544,11 @@ partial class MuseHelper
                             double fs = sb ? Math.Min(sideScale, s) : s;
                             float newSize = (float)Math.Max(7.0, Math.Round(o[4] * fs));
                             if (Math.Abs(c.Font.Size - newSize) > 0.01f)
-                                c.Font = new Font(c.Font.FontFamily, newSize, c.Font.Style);
+                            {
+                                Font oldFont = c.Font;
+                                c.Font = new Font(oldFont.FontFamily, newSize, oldFont.Style);
+                                if (!UiTheme.IsSharedFont(oldFont)) oldFont.Dispose();
+                            }
                         }
                     }
                     catch { }

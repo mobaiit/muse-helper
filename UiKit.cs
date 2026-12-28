@@ -108,6 +108,21 @@ internal static class UiTheme
     public static readonly Font IconSmall = new Font("Segoe MDL2 Assets", 10f);
     public static readonly Font IconLarge = new Font("Segoe MDL2 Assets", 15f);
     public static readonly Font Mono = new Font("Consolas", 10f);                    // 日志初始（两档覆盖）
+    public static bool IsSharedFont(Font font)
+    {
+        return object.ReferenceEquals(font, H1) || object.ReferenceEquals(font, DisplayFont) ||
+            object.ReferenceEquals(font, H2) || object.ReferenceEquals(font, H3) ||
+            object.ReferenceEquals(font, LabelFont) || object.ReferenceEquals(font, ButtonFont) ||
+            object.ReferenceEquals(font, TagFont) || object.ReferenceEquals(font, Body) ||
+            object.ReferenceEquals(font, BodyBold) || object.ReferenceEquals(font, Small) ||
+            object.ReferenceEquals(font, SmallBold) || object.ReferenceEquals(font, InputFont) ||
+            object.ReferenceEquals(font, ListFont) || object.ReferenceEquals(font, DescFont) ||
+            object.ReferenceEquals(font, MenuFont) || object.ReferenceEquals(font, Brand) ||
+            object.ReferenceEquals(font, BrandSub) || object.ReferenceEquals(font, Nav) ||
+            object.ReferenceEquals(font, NavBold) || object.ReferenceEquals(font, Icon) ||
+            object.ReferenceEquals(font, IconSmall) || object.ReferenceEquals(font, IconLarge) ||
+            object.ReferenceEquals(font, Mono);
+    }
 }
 
 internal static class UiDraw
@@ -606,6 +621,7 @@ internal class LogConsole : Panel
 {
     private readonly RichTextBox rtb;
     private string last = null;
+    private Font ownedFont;
 
     public LogConsole()
     {
@@ -653,7 +669,11 @@ internal class LogConsole : Panel
     public void SetFontSize(float size)
     {
         if (Math.Abs(rtb.Font.Size - size) < 0.01f) return;
-        rtb.Font = new Font(rtb.Font.FontFamily, size, rtb.Font.Style);
+        Font next = new Font(rtb.Font.FontFamily, size, rtb.Font.Style);
+        Font old = ownedFont;
+        rtb.Font = next;
+        ownedFont = next;
+        if (old != null) old.Dispose();
         string keep = last;
         last = null;
         SetLog(keep ?? "");
@@ -662,6 +682,18 @@ internal class LogConsole : Panel
     public void SetLog(string text)
     {
         if (text == last) return;
+        int firstLine = 0;
+        bool followTail = true;
+        if (rtb.TextLength > 0)
+        {
+            try
+            {
+                firstLine = rtb.GetLineFromCharIndex(rtb.GetCharIndexFromPosition(new Point(2, 2)));
+                int bottomLine = rtb.GetLineFromCharIndex(rtb.GetCharIndexFromPosition(new Point(2, Math.Max(2, rtb.ClientSize.Height - 4))));
+                followTail = bottomLine >= Math.Max(0, rtb.Lines.Length - 2);
+            }
+            catch { followTail = true; }
+        }
         last = text;
         rtb.SuspendLayout();
         rtb.Clear();
@@ -682,10 +714,26 @@ internal class LogConsole : Panel
                 if (i < lines.Length - 1) rtb.AppendText("\n");
             }
         }
-        rtb.SelectionStart = rtb.TextLength;
-        rtb.SelectionLength = 0;
-        rtb.ScrollToCaret();
+        if (followTail)
+        {
+            rtb.SelectionStart = rtb.TextLength;
+            rtb.SelectionLength = 0;
+            rtb.ScrollToCaret();
+        }
+        else if (rtb.Lines.Length > 0)
+        {
+            int line = Math.Min(firstLine, rtb.Lines.Length - 1);
+            rtb.SelectionStart = rtb.GetFirstCharIndexFromLine(Math.Max(0, line));
+            rtb.SelectionLength = 0;
+            rtb.ScrollToCaret();
+        }
         rtb.ResumeLayout();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && ownedFont != null) { ownedFont.Dispose(); ownedFont = null; }
+        base.Dispose(disposing);
     }
 }
 
@@ -807,7 +855,11 @@ internal class ConfirmOverlay : Panel
 
     public ConfirmOverlay()
     {
-        BackColor = Color.FromArgb(32, 36, 46);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        TabStop = true;
         Visible = false;
         card = new CardPanel();
         card.Size = new Size(440, 232);
@@ -839,6 +891,24 @@ internal class ConfirmOverlay : Panel
         cancelBtn.Size = new Size(88, 38);
         cancelBtn.Click += delegate { Finish(false); };
         card.Controls.Add(cancelBtn);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using (var brush = new SolidBrush(Color.FromArgb(132, 12, 16, 24)))
+            e.Graphics.FillRectangle(brush, ClientRectangle);
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (Visible)
+        {
+            Keys key = keyData & Keys.KeyCode;
+            if (key == Keys.Escape) { Finish(false); return true; }
+            if (key == Keys.Enter) { Finish(true); return true; }
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     protected override void OnResize(EventArgs e)
