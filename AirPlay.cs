@@ -120,12 +120,23 @@ partial class MuseHelper
         WriteConfigValue("airplay_fps", "30");
         WriteConfigValue("airplay_size", "portrait720");
         WriteConfigValue("airplay_audio", "off");
-        WriteConfigValue("airplay_tuned", "2");
+        WriteConfigValue("airplay_h265", "on");
+        WriteConfigValue("airplay_tuned", "3");
     }
 
     static void AirPlayTuneOnce()
     {
-        if (ReadConfigValue("airplay_tuned") == "2") return;
+        string tuned = ReadConfigValue("airplay_tuned");
+        if (tuned == "3") return;
+        if (tuned == "2")
+        {
+            // v3 迁移：H.265 改默认开（新手机硬发 HEVC，不开投上就断；
+            // 开只是多广播一个能力，老手机照样 H.264）。只动这一项，
+            // 不覆盖用户其他投屏设置。
+            WriteConfigValue("airplay_h265", "on");
+            WriteConfigValue("airplay_tuned", "3");
+            return;
+        }
         AirPlayWriteRecommended();
     }
 
@@ -191,7 +202,7 @@ partial class MuseHelper
         string audio = AirPlayCfg("airplay_audio", "off") == "on" ? "-as wasapi2sink " : "-as 0 ";
         // -h265：开启 ScreenMultiCodec（HEVC，最高 4K）；UxPlay 会为 h265 另建一条管线并把
         // 管线里的 h264 解码器名换成 h265（d3d11h264dec → d3d11h265dec）。
-        string h265 = AirPlayCfg("airplay_h265", "off") == "on" ? "-h265 " : "";
+        string h265 = AirPlayCfg("airplay_h265", "on") == "on" ? "-h265 " : "";
         // 指定物理网卡 MAC：UxPlay 自己挑 MAC 时会挑到 Hyper-V/WSL 虚拟网卡，
         // 身份和广播都容易走错；小助手按默认路由的物理网卡传 -m 固定下来。
         string mac = AirPlayPhysicalMac();

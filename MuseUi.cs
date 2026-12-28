@@ -2088,8 +2088,8 @@ partial class MuseHelper
         };
 
         // H.265 编码：第三行。UxPlay -h265（ScreenMultiCodec，HEVC 最高 4K）；改完下次启动投屏生效。
-        var cbH265 = airCfgCombo("H.265 编码", new string[] { "关闭（默认，H.264）", "开启（HEVC）" }, "airplay_h265", 662, 184);
-        cbH265.SelectedIndex = AirPlayCfg("airplay_h265", "off") == "on" ? 1 : 0;
+        var cbH265 = airCfgCombo("H.265 编码", new string[] { "关闭（H.264）", "开启（HEVC，默认）" }, "airplay_h265", 662, 184);
+        cbH265.SelectedIndex = AirPlayCfg("airplay_h265", "on") == "on" ? 1 : 0;
         cbH265.SelectedIndexChanged += delegate
         {
             WriteConfigValue("airplay_h265", cbH265.SelectedIndex == 1 ? "on" : "off");
@@ -2101,7 +2101,7 @@ partial class MuseHelper
         {
             if (presetSyncing) return;
             bool matchMin = cbDecode.SelectedIndex == 0 && cbSync.SelectedIndex == 0 && cbFps.SelectedIndex == 3 && cbSize.SelectedIndex == 0
-                && cbAudio.SelectedIndex == 0 && cbH265.SelectedIndex == 0 && cbWinSize.SelectedIndex == 1;
+                && cbAudio.SelectedIndex == 0 && cbH265.SelectedIndex == 1 && cbWinSize.SelectedIndex == 1;
             bool matchMax = cbDecode.SelectedIndex == 0 && cbSync.SelectedIndex == 1 && cbFps.SelectedIndex == 4 && cbSize.SelectedIndex == 1
                 && cbAudio.SelectedIndex == 1 && cbH265.SelectedIndex == 1 && cbWinSize.SelectedIndex == 1;
             // 高质低负载：1080p 保画质、5fps 砍编码量，H.265 + 自动解码 + 低延迟 + 关音频，保投屏时长
@@ -2126,7 +2126,7 @@ partial class MuseHelper
                 if (pi == 1)
                 {
                     cbDecode.SelectedIndex = 0; cbSync.SelectedIndex = 0; cbFps.SelectedIndex = 3; cbSize.SelectedIndex = 0;
-                    cbAudio.SelectedIndex = 0; cbH265.SelectedIndex = 0; cbWinSize.SelectedIndex = 1;
+                    cbAudio.SelectedIndex = 0; cbH265.SelectedIndex = 1; cbWinSize.SelectedIndex = 1;
                 }
                 else if (pi == 2)
                 {
