@@ -56,6 +56,20 @@ partial class MuseHelper
             }
         }
         catch { }
+        if (UxPlayInstalled())
+        {
+            try
+            {
+                string v = FileVersionInfo.GetVersionInfo(UxPlayExe).ProductVersion;
+                if (string.IsNullOrEmpty(v)) v = FileVersionInfo.GetVersionInfo(UxPlayExe).FileVersion;
+                if (!string.IsNullOrEmpty(v)) return v;
+            }
+            catch { }
+            // 旧安装包来自同一个已固定的 UxPlay 1.74 组件地址，补写标记，
+            // 这样升级小助手后不会把已有组件显示成“未知”。
+            try { File.WriteAllText(UxPlayVersionFile, UxPlayComponentVersion); } catch { }
+            return UxPlayComponentVersion;
+        }
         return "未知";
     }
 
@@ -281,6 +295,17 @@ partial class MuseHelper
         catch { }
     }
 
+    static bool AirPlayLogContains(string log, string text)
+    {
+        try
+        {
+            if (!File.Exists(log)) return false;
+            string all = File.ReadAllText(log);
+            return all.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+        catch { return false; }
+    }
+
     static bool AirPlayLaunch(string extraArgs)
     {
         var psi = new ProcessStartInfo();
@@ -322,15 +347,16 @@ partial class MuseHelper
         {
             try { string line; while ((line = proc.StandardError.ReadLine()) != null) AirPlayLogAppend(log, logLock, line + "\r\n"); } catch { }
         });
-        // 进程启动不等于 UxPlay 已经完成初始化。短轮询避免网络或 GStreamer
-        // 初始化稍慢时误报失败，同时在组件立即退出时尽快返回真实结果。
-        for (int i = 0; i < 40; i++)
+        // 进程启动不等于 UxPlay 已经完成初始化。必须等到 UxPlay
+        // 写出 Initialized server socket(s) 后才报告成功，避免手机立刻搜索时
+        // 服务还没有完成 mDNS/监听初始化。
+        for (int i = 0; i < 80; i++)
         {
             try { if (proc.HasExited) return false; } catch { }
-            if (AirPlayRunning()) return true;
+            if (AirPlayRunning() && AirPlayLogContains(log, "Initialized server socket(s)")) return true;
             System.Threading.Thread.Sleep(250);
         }
-        return AirPlayRunning();
+        return false;
     }
 
     static string AirPlayStart()
@@ -347,6 +373,8 @@ partial class MuseHelper
         {
             ok = AirPlayLaunch(AirPlayArgs(true));
             // auto：硬件解码不可用时退软件解码；hw：只用硬件，失败就报错
+            if (!ok && AirPlayRunning())
+                return "投屏进程已启动但初始化超时，暂不重复启动；请查看 uxplay.log 后重试";
             if (!ok && decode != "hw") ok = AirPlayLaunch(AirPlayArgs(false));
         }
         if (ok)
@@ -366,29 +394,38 @@ partial class MuseHelper
         return "投屏启动后退出" + (tail.Length > 0 ? "：" + tail : "，日志在组件目录 uxplay.log");
     }
 
+    static bool AirPlayFirewallRuleExists(string name)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo();
+            psi.FileName = "netsh.exe";
+            psi.Arguments = "advfirewall firewall show rule name=\"" + name + "\"";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            using (var pr = Process.Start(psi))
+            {
+                string output = pr.StandardOutput.ReadToEnd();
+                pr.WaitForExit(5000);
+                return output.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    output.IndexOf("No rules", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    output.IndexOf("没有规则", StringComparison.OrdinalIgnoreCase) < 0;
+            }
+        }
+        catch { return false; }
+    }
+
     static void AirPlayFirewallAllow()
     {
         try
         {
             string[] names = new string[] { "MuseHelper UxPlay In", "MuseHelper UxPlay Out" };
-            var old = new ProcessStartInfo();
-            old.FileName = "netsh.exe";
-            old.Arguments = "advfirewall firewall delete rule name=\"MuseHelper UxPlay\"";
-            old.UseShellExecute = false;
-            old.CreateNoWindow = true;
-            using (var oldPr = Process.Start(old)) oldPr.WaitForExit(5000);
-            foreach (string name in names)
-            {
-                var del = new ProcessStartInfo();
-                del.FileName = "netsh.exe";
-                del.Arguments = "advfirewall firewall delete rule name=\"" + name + "\"";
-                del.UseShellExecute = false;
-                del.CreateNoWindow = true;
-                using (var pr = Process.Start(del)) pr.WaitForExit(5000);
-            }
             string[] dirs = new string[] { "in", "out" };
-            for (int i = 0; i < dirs.Length; i++)
+            for (int i = 0; i < names.Length; i++)
             {
+                // 先查后加。策略禁止写防火墙时，已有规则不会被破坏。
+                if (AirPlayFirewallRuleExists(names[i])) continue;
                 var add = new ProcessStartInfo();
                 add.FileName = "netsh.exe";
                 add.Arguments = "advfirewall firewall add rule name=\"" + names[i] + "\" dir=" + dirs[i] +
@@ -460,19 +497,22 @@ partial class MuseHelper
             profileInfo = RunCapture("powershell.exe", "-NoProfile -Command \"Get-NetConnectionProfile | ForEach-Object { $_.InterfaceAlias + '|' + $_.NetworkCategory + '|' + $_.IPv4Connectivity }\"");
             string[] profiles = profileInfo.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (string line in profiles) sb.AppendLine("  网络配置：" + line.Trim());
-            if (profileInfo.IndexOf("|Public|", StringComparison.OrdinalIgnoreCase) >= 0)
-                issues.Add("当前网卡是 Windows 公用网络，建议改为专用网络后重启投屏；公用网络可能拦截 AirPlay 发现");
         }
         catch { }
-        try
+        if (AirPlayRunning())
         {
-            string joins = RunCapture("netsh.exe", "interface ip show joins");
-            bool mdns = joins.IndexOf("224.0.0.251", StringComparison.OrdinalIgnoreCase) >= 0;
-            sb.AppendLine("  mDNS 组播 224.0.0.251：" + (mdns ? "已加入" : "未发现"));
-            if (!mdns) issues.Add("当前没有发现 mDNS 组播加入记录，AirPlay 设备广播可能无法发出");
+            try
+            {
+                string joins = RunCapture("netsh.exe", "interface ip show joins");
+                bool mdns = joins.IndexOf("224.0.0.251", StringComparison.OrdinalIgnoreCase) >= 0;
+                sb.AppendLine("  mDNS 组播 224.0.0.251：" + (mdns ? "已加入" : "未发现"));
+                if (!mdns) issues.Add("当前没有发现 mDNS 组播加入记录，AirPlay 设备广播可能无法发出");
+            }
+            catch { }
         }
-        catch { }
+        else sb.AppendLine("  mDNS 组播：投屏未运行，跳过检查");
         bool defaultVirtual = false, hasLan = false;
+        string defaultInterfaceName = "";
         try
         {
             foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
@@ -496,6 +536,7 @@ partial class MuseHelper
                 bool isDefault = ip == defaultIp;
                 if (isDefault && virt) defaultVirtual = true;
                 if (!virt && gw.Length > 0) hasLan = true;
+                if (isDefault) defaultInterfaceName = nic.Name;
                 sb.AppendLine((isDefault ? "▶ " : "　") + nic.Name + "  " + ip +
                     (gw.Length > 0 ? "  网关 " + gw : "") + (virt ? "  [虚拟网卡]" : "") +
                     (isDefault ? "  ← 默认路由" : ""));
@@ -506,6 +547,20 @@ partial class MuseHelper
             issues.Add("默认路由在虚拟网卡上（Clash TUN/Tailscale/Docker/Hyper-V），UxPlay 广播发在虚拟网卡，手机搜不到。退出这些软件或禁用虚拟网卡后重启投屏");
         if (!hasLan)
             issues.Add("没找到带网关的物理网卡，确认电脑已连上与手机同一局域网");
+        if (defaultInterfaceName.Length > 0 && profileInfo.Length > 0)
+        {
+            string[] profiles = profileInfo.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string line in profiles)
+            {
+                string t = line.Trim();
+                if (t.StartsWith(defaultInterfaceName + "|", StringComparison.OrdinalIgnoreCase) &&
+                    t.IndexOf("|Public|", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    issues.Add("默认路由网卡是 Windows 公用网络，建议改为专用网络后重启投屏；虚拟网卡的公用网络不会单独触发此提示");
+                    break;
+                }
+            }
+        }
 
         // uxplay.log 实际 MAC
         try
@@ -547,6 +602,7 @@ partial class MuseHelper
             }
         }
         catch { }
+        if (!fwRule) fwRule = AirPlayFirewallRuleExists("MuseHelper UxPlay");
         bool fwOutRule = false;
         try
         {

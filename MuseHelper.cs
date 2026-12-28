@@ -1188,15 +1188,18 @@ partial class MuseHelper
         {
             if (!Directory.Exists(QueueDir)) return;
             DateTime cutoff = DateTime.Now.AddDays(-7);
-            string[] files = Directory.GetFiles(QueueDir, "*.done");
-            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < files.Length; i++)
+            var files = new List<FileInfo>();
+            foreach (string path in Directory.GetFiles(QueueDir, "*.done"))
             {
-                try
-                {
-                    var fi = new FileInfo(files[i]);
-                    if (fi.LastWriteTime < cutoff || files.Length - i > 200) fi.Delete();
-                }
+                try { files.Add(new FileInfo(path)); } catch { }
+            }
+            files.Sort(delegate(FileInfo a, FileInfo b)
+            {
+                return b.LastWriteTime.CompareTo(a.LastWriteTime);
+            });
+            for (int i = 0; i < files.Count; i++)
+            {
+                try { if (files[i].LastWriteTime < cutoff || i >= 200) files[i].Delete(); }
                 catch { }
             }
         }
