@@ -300,6 +300,11 @@ partial class MuseHelper
             var titleLabel = UiLabel(title, UiTheme.H1, UiTheme.Text, 28, 14, false);
             titleLabel.Size = new Size(titleW + 8, 42);
             page.Controls.Add(titleLabel);
+            var titleAccent = new Panel();
+            titleAccent.BackColor = UiTheme.Accent;
+            titleAccent.Location = new Point(28, 58);
+            titleAccent.Size = new Size(72, 3);
+            page.Controls.Add(titleAccent);
             var subLabel = new UiTextLabel();
             subLabel.Text = subtitle;
             subLabel.Font = UiTheme.Body; // 页副标题=正文类
@@ -396,6 +401,11 @@ partial class MuseHelper
         modeCard.Location = new Point(28, 68);
         modeCard.Size = new Size(innerW, 92);
         pageStatus.Controls.Add(modeCard);
+        var modeRail = new Panel();
+        modeRail.BackColor = UiTheme.Accent;
+        modeRail.Location = new Point(0, 14);
+        modeRail.Size = new Size(4, 64);
+        modeCard.Controls.Add(modeRail);
         modeCard.Controls.Add(UiLabel("工作模式", UiTheme.H3, UiTheme.Text, 22, 14, true));
         var lblModeDesc = UiEllipsisLabel("", UiTheme.Small, UiTheme.SubText, 22, 60, innerW - 44);
         modeCard.Controls.Add(lblModeDesc);
@@ -452,7 +462,14 @@ partial class MuseHelper
         var hero = new CardPanel();
         hero.Location = new Point(28, 172);
         hero.Size = new Size(innerW, 108);
+        hero.FillColor = Color.FromArgb(251, 254, 255);
+        hero.BorderColor = Color.FromArgb(190, 229, 237);
         pageStatus.Controls.Add(hero);
+        var heroRail = new Panel();
+        heroRail.BackColor = UiTheme.Accent;
+        heroRail.Location = new Point(0, 16);
+        heroRail.Size = new Size(5, 76);
+        hero.Controls.Add(heroRail);
         if (appBmp != null)
         {
             var pic = new PictureBox();
@@ -504,8 +521,14 @@ partial class MuseHelper
         metric1.Location = new Point(28, 354);
         metric1.Size = new Size(221, 86);
         pageStatus.Controls.Add(metric1);
+        var metric1Rail = new Panel();
+        metric1Rail.BackColor = UiTheme.Accent;
+        metric1Rail.Location = new Point(0, 12);
+        metric1Rail.Size = new Size(4, 62);
+        metric1.Controls.Add(metric1Rail);
         var metric1Title = UiLabel("MQTT 通道", UiTheme.SmallBold, UiTheme.Muted, 18, 12, true);
         metric1.Controls.Add(metric1Title);
+        metric1.Controls.Add(UiLabel("\uE774", UiTheme.IconSmall, UiTheme.AccentLo, 184, 12, true));
         // 只显示一行：状态 + 连接信息，不上下两行重复状态
         var mqttSubLabel = UiEllipsisLabel("", UiTheme.BodyBold, UiTheme.SubText, 16, 42, 185);
         metric1.Controls.Add(mqttSubLabel);
@@ -514,8 +537,14 @@ partial class MuseHelper
         metric2.Location = new Point(261, 354);
         metric2.Size = new Size(221, 86);
         pageStatus.Controls.Add(metric2);
+        var metric2Rail = new Panel();
+        metric2Rail.BackColor = UiTheme.Info;
+        metric2Rail.Location = new Point(0, 12);
+        metric2Rail.Size = new Size(4, 62);
+        metric2.Controls.Add(metric2Rail);
         var metric2Title = UiLabel("指令队列", UiTheme.SmallBold, UiTheme.Muted, 18, 12, true);
         metric2.Controls.Add(metric2Title);
+        metric2.Controls.Add(UiLabel("\uE8A7", UiTheme.IconSmall, UiTheme.Info, 184, 12, true));
         var queueValueLabel = UiLabel("0 条", UiTheme.H3, UiTheme.Text, 18, 34, true);
         metric2.Controls.Add(queueValueLabel);
         var metric2Sub = UiLabel("等待执行的指令", UiTheme.Small, UiTheme.SubText, 18, 58, true);
@@ -525,6 +554,12 @@ partial class MuseHelper
         metric3.Location = new Point(494, 354);
         metric3.Size = new Size(221, 86);
         pageStatus.Controls.Add(metric3);
+        var metric3Rail = new Panel();
+        metric3Rail.BackColor = UiTheme.Success;
+        metric3Rail.Location = new Point(0, 12);
+        metric3Rail.Size = new Size(4, 62);
+        metric3.Controls.Add(metric3Rail);
+        metric3.Controls.Add(UiLabel("\uE81C", UiTheme.IconSmall, UiTheme.Success, 184, 12, true));
         metric3.Controls.Add(UiLabel("上次指令", UiTheme.SmallBold, UiTheme.Muted, 18, 12, true));
         var lastTimeLabel = UiLabel("—", UiTheme.H3, UiTheme.Text, 18, 34, true);
         metric3.Controls.Add(lastTimeLabel);
@@ -2547,7 +2582,9 @@ partial class MuseHelper
                             {
                                 Font oldFont = c.Font;
                                 c.Font = new Font(oldFont.FontFamily, newSize, oldFont.Style);
-                                if (!UiTheme.IsSharedFont(oldFont)) oldFont.Dispose();
+                                if (!UiTheme.IsSharedFont(oldFont) &&
+                                    (c.Parent == null || !object.ReferenceEquals(oldFont, c.Parent.Font)))
+                                    oldFont.Dispose();
                             }
                         }
                     }

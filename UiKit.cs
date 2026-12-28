@@ -185,6 +185,7 @@ internal class CardPanel : Panel
     public int Radius = 14;
     public Color FillColor = Color.White;
     public Color BorderColor = Color.FromArgb(228, 232, 240);
+    public bool ShowShadow = true;
 
     public CardPanel()
     {
@@ -200,6 +201,9 @@ internal class CardPanel : Panel
         RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
         if (r.Width > 0 && r.Height > 0)
         {
+            if (ShowShadow && r.Width > 8 && r.Height > 8)
+                UiDraw.FillRound(e.Graphics, Color.FromArgb(18, 18, 28, 45),
+                    new RectangleF(1.5f, 2.5f, r.Width - 1.5f, r.Height - 2.5f), Radius);
             UiDraw.FillRound(e.Graphics, FillColor, r, Radius);
             if (BorderColor != Color.Transparent)
                 UiDraw.DrawRound(e.Graphics, BorderColor, r, Radius, 1f);
