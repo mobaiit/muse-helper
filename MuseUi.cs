@@ -2104,8 +2104,8 @@ partial class MuseHelper
                 && cbAudio.SelectedIndex == 0 && cbH265.SelectedIndex == 0 && cbWinSize.SelectedIndex == 1;
             bool matchMax = cbDecode.SelectedIndex == 0 && cbSync.SelectedIndex == 1 && cbFps.SelectedIndex == 4 && cbSize.SelectedIndex == 1
                 && cbAudio.SelectedIndex == 1 && cbH265.SelectedIndex == 1 && cbWinSize.SelectedIndex == 1;
-            // 高质低负载：1080p 保画质、5fps 砍编码量，H.265 + 硬解 + 低延迟 + 关音频，保投屏时长
-            bool matchLowLoad = cbDecode.SelectedIndex == 1 && cbSync.SelectedIndex == 0 && cbFps.SelectedIndex == 0 && cbSize.SelectedIndex == 1
+            // 高质低负载：1080p 保画质、5fps 砍编码量，H.265 + 自动解码 + 低延迟 + 关音频，保投屏时长
+            bool matchLowLoad = cbDecode.SelectedIndex == 0 && cbSync.SelectedIndex == 0 && cbFps.SelectedIndex == 0 && cbSize.SelectedIndex == 1
                 && cbAudio.SelectedIndex == 0 && cbH265.SelectedIndex == 1 && cbWinSize.SelectedIndex == 1;
             int idx = matchMin ? 1 : (matchMax ? 2 : (matchLowLoad ? 3 : 0));
             if (cbPreset.SelectedIndex != idx)
@@ -2135,7 +2135,7 @@ partial class MuseHelper
                 }
                 else
                 {
-                    cbDecode.SelectedIndex = 1; cbSync.SelectedIndex = 0; cbFps.SelectedIndex = 0; cbSize.SelectedIndex = 1;
+                    cbDecode.SelectedIndex = 0; cbSync.SelectedIndex = 0; cbFps.SelectedIndex = 0; cbSize.SelectedIndex = 1;
                     cbAudio.SelectedIndex = 0; cbH265.SelectedIndex = 1; cbWinSize.SelectedIndex = 1;
                 }
             }
