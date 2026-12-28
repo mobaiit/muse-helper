@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Windows.Forms;
+using System.Threading;
 
 // Muse小助手 · 界面基础件（纯 GDI+ 自绘，无第三方依赖，.NET Framework 4.x / C# 5）
 
@@ -946,5 +947,78 @@ internal class ConfirmOverlay : Panel
         Action<bool> cb = callback;
         callback = null;
         if (cb != null) cb(yes);
+    }
+}
+
+
+// Shared background operation and diagnostic feedback helpers.
+internal static class UiInteraction
+{
+    public static void Run(Control owner, Action<string> setBusy, Func<string> work, Action<string> completed)
+    {
+        if (owner == null || owner.IsDisposed) return;
+        if (setBusy != null) setBusy(null);
+        Thread th = new Thread(new ThreadStart(delegate
+        {
+            string result;
+            try { result = work != null ? work() : ""; }
+            catch (Exception ex) { result = "失败：" + ex.Message; }
+            try
+            {
+                if (owner.IsDisposed) return;
+                owner.BeginInvoke(new Action(delegate
+                {
+                    if (completed != null) completed(result);
+                }));
+            }
+            catch { }
+        }));
+        th.IsBackground = true;
+        th.Start();
+    }
+
+    public static void SetEnabled(bool enabled, params Control[] controls)
+    {
+        if (controls == null) return;
+        foreach (Control c in controls) if (c != null && !c.IsDisposed) c.Enabled = enabled;
+    }
+
+    public static void ShowReport(Form owner, string title, string report)
+    {
+        var dlg = new Form();
+        dlg.Text = title ?? "详细信息";
+        dlg.StartPosition = FormStartPosition.CenterParent;
+        dlg.ClientSize = new Size(760, 500);
+        dlg.MinimizeBox = false;
+        dlg.MaximizeBox = true;
+        dlg.FormBorderStyle = FormBorderStyle.Sizable;
+        dlg.BackColor = UiTheme.Bg;
+        dlg.Font = UiTheme.Body;
+
+        var box = new TextBox();
+        box.Multiline = true;
+        box.ReadOnly = true;
+        box.ScrollBars = ScrollBars.Both;
+        box.WordWrap = false;
+        box.Font = UiTheme.Mono;
+        box.BackColor = UiTheme.LogBg;
+        box.ForeColor = UiTheme.LogText;
+        box.Text = report ?? "";
+        box.Dock = DockStyle.Fill;
+        dlg.Controls.Add(box);
+
+        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 54, BackColor = UiTheme.Bg };
+        var copy = new ModernButton { Text = "复制报告", Kind = ButtonKind.Secondary, Size = new Size(108, 36), Location = new Point(520, 9) };
+        var close = new ModernButton { Text = "关闭", Kind = ButtonKind.Primary, Size = new Size(88, 36), Location = new Point(640, 9) };
+        copy.Click += delegate { try { Clipboard.SetText(box.Text); } catch { } };
+        close.Click += delegate { dlg.Close(); };
+        bottom.Controls.Add(copy); bottom.Controls.Add(close); dlg.Controls.Add(bottom);
+        dlg.Resize += delegate
+        {
+            close.Left = Math.Max(12, dlg.ClientSize.Width - 100);
+            copy.Left = Math.Max(12, dlg.ClientSize.Width - 220);
+        };
+        dlg.Shown += delegate { box.Focus(); box.Select(0, 0); };
+        if (owner != null && !owner.IsDisposed) dlg.ShowDialog(owner); else dlg.ShowDialog();
     }
 }

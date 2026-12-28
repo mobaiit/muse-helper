@@ -1914,29 +1914,22 @@ partial class MuseHelper
         var lblAirResult = UiEllipsisLabel(AirPlayDefaultHint(), UiTheme.Body, UiTheme.SubText, 140, 20, innerW - 162);
         airCard.Controls.Add(lblAirResult);
 
+        ModernButton airStartBtn = null, airStopBtn = null, airUninstallBtn = null, airDlBtn = null, airFolderBtn = null, airResetBtn = null, airDiagBtn = null;
+
         Action<string, Func<string>> airRun = delegate(string busy, Func<string> work)
         {
+            UiInteraction.SetEnabled(false, airStartBtn, airStopBtn, airUninstallBtn, airDlBtn, airFolderBtn, airResetBtn, airDiagBtn);
             lblAirResult.Text = busy;
-            var th = new Thread(new ThreadStart(delegate
+            UiInteraction.Run(form, null, work, delegate(string msg)
             {
-                string msg;
-                try { msg = work(); }
-                catch (Exception ex) { msg = "失败：" + ex.Message; }
-                try
-                {
-                    form.BeginInvoke(new Action(delegate
-                    {
-                        lblAirResult.Text = msg;
-                        lblAirState.Text = AirPlayStateShort();
-                    }));
-                }
-                catch { }
-            }));
-            th.IsBackground = true;
-            th.Start();
+                lblAirResult.Text = msg;
+                lblAirState.Text = AirPlayStateShort();
+                UiInteraction.SetEnabled(true, airStartBtn, airStopBtn, airUninstallBtn, airDlBtn, airFolderBtn, airResetBtn, airDiagBtn);
+                refresh();
+            });
         };
 
-        var airStartBtn = new ModernButton();
+        airStartBtn = new ModernButton();
         airStartBtn.Kind = ButtonKind.Primary;
         airStartBtn.Text = "启动/重启";
         airStartBtn.Location = new Point(22, 56);
@@ -1944,7 +1937,7 @@ partial class MuseHelper
         airStartBtn.Click += delegate { airRun("启动/重启中…", delegate { return AirPlayRestart(); }); };
         airCard.Controls.Add(airStartBtn);
 
-        var airStopBtn = new ModernButton();
+        airStopBtn = new ModernButton();
         airStopBtn.Kind = ButtonKind.Secondary;
         airStopBtn.Text = "停止投屏";
         airStopBtn.Location = new Point(174, 56);
@@ -1952,7 +1945,7 @@ partial class MuseHelper
         airStopBtn.Click += delegate { airRun("停止中…", delegate { return AirPlayStop(); }); };
         airCard.Controls.Add(airStopBtn);
 
-        var airUninstallBtn = new ModernButton();
+        airUninstallBtn = new ModernButton();
         airUninstallBtn.Kind = ButtonKind.Secondary;
         airUninstallBtn.Text = "卸载投屏";
         airUninstallBtn.Location = new Point(306, 56);
@@ -1969,7 +1962,7 @@ partial class MuseHelper
         };
         airCard.Controls.Add(airUninstallBtn);
 
-        var airDlBtn = new ModernButton();
+        airDlBtn = new ModernButton();
         airDlBtn.Kind = ButtonKind.Secondary;
         airDlBtn.Text = "一键安装UxPlay";
         airDlBtn.Location = new Point(22, 56);
@@ -1990,7 +1983,7 @@ partial class MuseHelper
         };
         airCard.Controls.Add(airDlBtn);
 
-        var airFolderBtn = new ModernButton();
+        airFolderBtn = new ModernButton();
         airFolderBtn.Kind = ButtonKind.Secondary;
         airFolderBtn.Text = "打开目录";
         airFolderBtn.Location = new Point(438, 56);
@@ -1998,7 +1991,7 @@ partial class MuseHelper
         airFolderBtn.Click += delegate { AirPlayOpenFolder(); };
         airCard.Controls.Add(airFolderBtn);
 
-        var airResetBtn = new ModernButton();
+        airResetBtn = new ModernButton();
         airResetBtn.Kind = ButtonKind.Secondary;
         airResetBtn.Text = "复位窗口";
         airResetBtn.Location = new Point(560, 56);
@@ -2006,34 +1999,21 @@ partial class MuseHelper
         airResetBtn.Click += delegate { lblAirResult.Text = AirPlayResetWindow(); };
         airCard.Controls.Add(airResetBtn);
 
-        var airDiagBtn = new ModernButton();
+        airDiagBtn = new ModernButton();
         airDiagBtn.Kind = ButtonKind.Secondary;
         airDiagBtn.Text = "投屏检测";
         airDiagBtn.Location = new Point(682, 56);
         airDiagBtn.Size = new Size(110, 42);
         airDiagBtn.Click += delegate
         {
-            airDiagBtn.Enabled = false;
+            UiInteraction.SetEnabled(false, airStartBtn, airStopBtn, airUninstallBtn, airDlBtn, airFolderBtn, airResetBtn, airDiagBtn);
             lblAirResult.Text = "检测中…";
-            var th = new Thread(new ThreadStart(delegate
+            UiInteraction.Run(form, null, delegate { return AirPlayDiagnose(); }, delegate(string report)
             {
-                string report;
-                try { report = AirPlayDiagnose(); }
-                catch (Exception ex) { report = "检测失败：" + ex.Message; }
-                try
-                {
-                    form.BeginInvoke(new Action(delegate
-                    {
-                        airDiagBtn.Enabled = true;
-                        lblAirResult.Text = "检测完成，结果见弹窗";
-                        MessageBox.Show(form, report, "投屏检测",
-                            MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    }));
-                }
-                catch { }
-            }));
-            th.IsBackground = true;
-            th.Start();
+                UiInteraction.SetEnabled(true, airStartBtn, airStopBtn, airUninstallBtn, airDlBtn, airFolderBtn, airResetBtn, airDiagBtn);
+                lblAirResult.Text = "检测完成，可复制诊断报告";
+                UiInteraction.ShowReport(form, "投屏检测", report);
+            });
         };
         airCard.Controls.Add(airDiagBtn);
 

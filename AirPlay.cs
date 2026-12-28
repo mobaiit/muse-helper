@@ -728,14 +728,19 @@ partial class MuseHelper
     static string AirPlayStateShort()
     {
         if (!UxPlayInstalled()) return "未安装";
-        return AirPlayRunning() ? "运行中" : "未运行";
+        if (!AirPlayRunning()) return "未运行";
+        // UxPlay 进程存在不代表手机已经连上；窗口出现后才视为已有投屏会话。
+        return FindUxPlayWindow() != IntPtr.Zero ? "运行中 · 手机已连接" : "运行中 · 等待手机";
     }
 
     // 状态提示文字（跟状态同步）：状态一变就换成对应这句。
     static string AirPlayDefaultHint()
     {
-        if (!UxPlayInstalled()) return "点「一键安装UxPlay」下载投屏组件";
-        return AirPlayRunning() ? "投屏运行中 · 手机控制中心 → 屏幕镜像 → 选 " + AirPlayName : "投屏已停止";
+        if (!UxPlayInstalled()) return "点「一键安装 UxPlay」下载投屏组件";
+        if (!AirPlayRunning()) return "投屏已停止 · 点击「启动/重启」后，在手机控制中心选择「屏幕镜像」";
+        return FindUxPlayWindow() != IntPtr.Zero
+            ? "手机已连接 · 投屏窗口正在显示"
+            : "投屏服务已运行 · 等待手机控制中心 → 屏幕镜像 → 选择 " + AirPlayName;
     }
 
     static void PositionUxPlayWindow(IntPtr h)
