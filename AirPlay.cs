@@ -287,6 +287,122 @@ partial class MuseHelper
         return r.StartsWith("投屏已启动") ? "投屏已重启，手机屏幕镜像选 " + AirPlayName : r;
     }
 
+    // 投屏检测：搜不到/投不上时一键排查。查组件与进程、网卡与默认路由
+    // （UxPlay 内置 mDNS 只在默认路由网卡上广播，虚拟网卡抢默认路由时
+    // 手机搜不到）、防火墙放行规则、uxplay.log 里实际用的 MAC。
+    static string AirPlayDiagnose()
+    {
+        var sb = new System.Text.StringBuilder();
+        var issues = new System.Collections.Generic.List<string>();
+        sb.AppendLine("【组件】" + (UxPlayInstalled() ? "已安装" : "未安装") +
+            "，UxPlay 进程：" + (AirPlayRunning() ? "运行中" : "未运行"));
+        if (!UxPlayInstalled()) issues.Add("投屏组件未安装，先点一键安装UxPlay");
+        else if (!AirPlayRunning()) issues.Add("投屏未启动，点启动/重启");
+
+        // 默认路由出口 IP（UDP connect 只选路不发包）
+        string defaultIp = "";
+        try
+        {
+            using (var udp = new System.Net.Sockets.UdpClient())
+            {
+                udp.Connect("8.8.8.8", 53);
+                defaultIp = ((System.Net.IPEndPoint)udp.Client.LocalEndPoint).Address.ToString();
+            }
+        }
+        catch { }
+
+        sb.AppendLine();
+        sb.AppendLine("【网卡】默认路由出口 IP：" + (defaultIp.Length > 0 ? defaultIp : "未知"));
+        bool defaultVirtual = false, hasLan = false;
+        try
+        {
+            foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                if (nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                var props = nic.GetIPProperties();
+                string ip = "", gw = "";
+                foreach (var ua in props.UnicastAddresses)
+                    if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        ip = ua.Address.ToString();
+                foreach (var g in props.GatewayAddresses)
+                    if (g.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        gw = g.Address.ToString();
+                if (ip.Length == 0) continue;
+                string desc = (nic.Description + " " + nic.Name).ToLowerInvariant();
+                bool virt = desc.Contains("hyper-v") || desc.Contains("virtual") ||
+                    desc.Contains("tailscale") || desc.Contains("tun") || desc.Contains("docker") ||
+                    desc.Contains("vmware") || desc.Contains("virtualbox") || desc.Contains("wintun") ||
+                    desc.Contains("clash") || desc.Contains("mihomo");
+                bool isDefault = ip == defaultIp;
+                if (isDefault && virt) defaultVirtual = true;
+                if (!virt && gw.Length > 0) hasLan = true;
+                sb.AppendLine((isDefault ? "▶ " : "　") + nic.Name + "  " + ip +
+                    (gw.Length > 0 ? "  网关 " + gw : "") + (virt ? "  [虚拟网卡]" : "") +
+                    (isDefault ? "  ← 默认路由" : ""));
+            }
+        }
+        catch (Exception ex) { sb.AppendLine("网卡枚举失败：" + ex.Message); }
+        if (defaultVirtual)
+            issues.Add("默认路由在虚拟网卡上（Clash TUN/Tailscale/Docker/Hyper-V），UxPlay 广播发在虚拟网卡，手机搜不到。退出这些软件或禁用虚拟网卡后重启投屏");
+        if (!hasLan)
+            issues.Add("没找到带网关的物理网卡，确认电脑已连上与手机同一局域网");
+
+        // uxplay.log 实际 MAC
+        try
+        {
+            string log = Path.Combine(UxPlayDir, "uxplay.log");
+            if (File.Exists(log))
+            {
+                string mac = "";
+                foreach (string line in File.ReadAllLines(log))
+                    if (line.Contains("MAC address")) mac = line.Trim();
+                if (mac.Length > 0)
+                {
+                    sb.AppendLine();
+                    sb.AppendLine("【UxPlay 日志】" + mac);
+                    if (mac.ToLowerInvariant().Contains("00:15:5d"))
+                        issues.Add("UxPlay 用的是 Hyper-V 虚拟网卡 MAC，广播走错网卡");
+                }
+            }
+        }
+        catch { }
+
+        // 防火墙规则
+        bool fwRule = false;
+        try
+        {
+            var psi = new ProcessStartInfo();
+            psi.FileName = "netsh.exe";
+            psi.Arguments = "advfirewall firewall show rule name=\"MuseHelper UxPlay\"";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            using (var pr = Process.Start(psi))
+            {
+                string outp = pr.StandardOutput.ReadToEnd();
+                pr.WaitForExit(5000);
+                fwRule = outp.Contains("MuseHelper UxPlay") && !outp.Contains("No rules");
+            }
+        }
+        catch { }
+        sb.AppendLine();
+        sb.AppendLine("【防火墙】UxPlay 放行规则：" + (fwRule ? "已存在" : "未找到"));
+        if (!fwRule)
+            issues.Add("防火墙没有 UxPlay 放行规则，手机连接会被拦。以管理员运行小助手后重启投屏会自动添加，或手动在 Windows 安全中心放行 uxplay.exe（专用+公用）");
+
+        sb.AppendLine();
+        if (issues.Count == 0)
+            sb.AppendLine("【结论】电脑这边没发现明显问题。确认手机与电脑同一局域网、同一网段，路由器没开 AP/客户端隔离，再重启投屏试。");
+        else
+        {
+            sb.AppendLine("【结论】发现 " + issues.Count + " 个问题：");
+            for (int i = 0; i < issues.Count; i++)
+                sb.AppendLine((i + 1) + ". " + issues[i]);
+        }
+        return sb.ToString();
+    }
+
     static string AirPlayStop()
     {
         var ps = UxPlayProcesses();

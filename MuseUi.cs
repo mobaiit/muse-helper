@@ -1930,6 +1930,37 @@ partial class MuseHelper
         airResetBtn.Click += delegate { lblAirResult.Text = AirPlayResetWindow(); };
         airCard.Controls.Add(airResetBtn);
 
+        var airDiagBtn = new ModernButton();
+        airDiagBtn.Kind = ButtonKind.Secondary;
+        airDiagBtn.Text = "投屏检测";
+        airDiagBtn.Location = new Point(682, 56);
+        airDiagBtn.Size = new Size(110, 42);
+        airDiagBtn.Click += delegate
+        {
+            airDiagBtn.Enabled = false;
+            lblAirResult.Text = "检测中…";
+            var th = new Thread(new ThreadStart(delegate
+            {
+                string report;
+                try { report = AirPlayDiagnose(); }
+                catch (Exception ex) { report = "检测失败：" + ex.Message; }
+                try
+                {
+                    form.BeginInvoke(new Action(delegate
+                    {
+                        airDiagBtn.Enabled = true;
+                        lblAirResult.Text = "检测完成，结果见弹窗";
+                        MessageBox.Show(form, report, "投屏检测",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }));
+                }
+                catch { }
+            }));
+            th.IsBackground = true;
+            th.Start();
+        };
+        airCard.Controls.Add(airDiagBtn);
+
         // 投屏配置（UxPlay 本身没有界面，只有命令行参数；这里可调并保存，下次启动生效）
         var airCfgCard = new CardPanel();
         airCfgCard.Location = new Point(28, 202);
@@ -2579,6 +2610,13 @@ partial class MuseHelper
         };
 
         var thumb = new Panel();
+        try
+        {
+            typeof(Control).GetProperty("DoubleBuffered",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                .SetValue(thumb, true, null);
+        }
+        catch { }
         thumb.Width = 4;
         thumb.BackColor = Color.Transparent;
         thumb.Cursor = Cursors.Hand;
@@ -2605,10 +2643,15 @@ partial class MuseHelper
                 int maxScroll = contentH - viewH;
                 int thumbY = box.Top + (maxScroll > 0
                     ? (viewH - thumbH) * Math.Min(scrollY, maxScroll) / maxScroll : 0);
-                thumb.Visible = true;
-                thumb.Height = thumbH;
-                thumb.Location = new Point(box.Left + box.Width - 6, thumbY);
-                thumb.Invalidate();
+                // 只在位置/大小真变化时才更新重绘，避免常驻闪烁
+                var loc = new Point(box.Left + box.Width - 6, thumbY);
+                if (!thumb.Visible || thumb.Height != thumbH || thumb.Location != loc)
+                {
+                    thumb.Visible = true;
+                    thumb.Height = thumbH;
+                    thumb.Location = loc;
+                    thumb.Invalidate();
+                }
             }
             catch { }
         };
@@ -2656,31 +2699,57 @@ partial class MuseHelper
         box.MouseWheel += delegate { layout(); };
         box.KeyUp += delegate { layout(); };
         box.Resize += delegate { layout(); };
-        var timer = new System.Windows.Forms.Timer();
-        timer.Interval = 120;
-        timer.Tick += delegate { layout(); };
-        timer.Start();
-        box.Disposed += delegate { timer.Stop(); timer.Dispose(); };
         layout();
     }
 
-    // 检查更新弹窗：当前版本 / 最新版本 / 最新版本更新内容 / 查看详情（跳转仓库 release 页）
-    static bool ShowUpdateDialog(string latest, string notes, string url, bool hasNew)
+    // 检查更新弹窗：先显示加载状态，查到结果再填充最新版本与更新内容，
+    // 不等网络请求完才弹（慢的时候像没反应）。弹窗居中在主窗口右侧
+    // 内容区（非左侧菜单区域）的中心。
+    static Form UpdateDlgForm;
+    static Action<string, string, string, bool, string> UpdateDlgFillAction;
+    static volatile bool UpdateDlgChoice;
+    static readonly System.Threading.ManualResetEvent UpdateDlgDone =
+        new System.Threading.ManualResetEvent(true);
+
+    // 手动检查开始时调用：立即弹窗显示「正在检查更新…」
+    static void ShowUpdateDialogLoading()
     {
-        if (MainFormRef != null && MainFormRef.IsHandleCreated && MainFormRef.InvokeRequired)
+        UpdateDlgChoice = false;
+        UpdateDlgPending = null;
+        UpdateDlgDone.Reset();
+        Action show = delegate
         {
-            bool r = false;
-            try { MainFormRef.Invoke(new Action(delegate { r = ShowUpdateDialogCore(latest, notes, url, hasNew); })); } catch { }
-            return r;
-        }
-        return ShowUpdateDialogCore(latest, notes, url, hasNew);
+            var th = new Thread(new ThreadStart(delegate { ShowUpdateDialogCore(); }));
+            th.IsBackground = true;
+            th.SetApartmentState(ApartmentState.STA);
+            th.Start();
+        };
+        if (MainFormRef != null && MainFormRef.IsHandleCreated && MainFormRef.InvokeRequired)
+            MainFormRef.BeginInvoke(show);
+        else show();
     }
 
-    static bool ShowUpdateDialogCore(string latest, string notes, string url, bool hasNew)
+    // 查到结果后填充弹窗；error 非空时显示失败信息
+    static string[] UpdateDlgPending;  // 弹窗还没建好时先存结果，建好后补填
+    static void FillUpdateDialog(string latest, string notes, string url, bool hasNew, string error)
     {
-        bool update = false;
+        var fill = UpdateDlgFillAction;
+        if (fill != null) fill(latest, notes, url, hasNew, error);
+        else UpdateDlgPending = new string[] { latest, notes, url, hasNew ? "1" : "0", error };
+    }
+
+    // 等弹窗关闭，返回用户是否点了立即更新
+    static bool WaitUpdateDialog()
+    {
+        UpdateDlgDone.WaitOne();
+        return UpdateDlgChoice;
+    }
+
+    static void ShowUpdateDialogCore()
+    {
         using (var form = new Form())
         {
+            UpdateDlgForm = form;
             form.Text = "检查更新";
             form.FormBorderStyle = FormBorderStyle.FixedDialog;
             form.ClientSize = new Size(520, 560);
@@ -2695,46 +2764,42 @@ partial class MuseHelper
             card.Location = new Point(16, 16);
             card.Size = new Size(488, 528);
             form.Controls.Add(card);
-            card.Controls.Add(UiLabel(hasNew ? "发现新版本" : "已是最新版本", UiTheme.H3, UiTheme.Text, 22, 18, true));
+            var lblTitle = UiLabel("正在检查更新…", UiTheme.H3, UiTheme.Text, 22, 18, true);
+            card.Controls.Add(lblTitle);
             card.Controls.Add(UiLabel("当前版本：v" + Version, UiTheme.Body, UiTheme.SubText, 22, 52, true));
-            card.Controls.Add(UiLabel("最新版本：v" + latest, UiTheme.Body, UiTheme.Text, 22, 78, true));
+            var lblLatest = UiLabel("最新版本：查询中…", UiTheme.Body, UiTheme.Text, 22, 78, true);
+            card.Controls.Add(lblLatest);
             card.Controls.Add(UiLabel("最新版本更新内容", UiTheme.SmallBold, UiTheme.Text, 22, 112, true));
             var box = new RichTextBox();
             box.ReadOnly = true;
-            box.ScrollBars = RichTextBoxScrollBars.None;  // 隐藏滚动条更无感，鼠标滚轮仍可滚动
-            box.BorderStyle = BorderStyle.None;  // 不用边框框住，背景与卡片同色融为一体
+            box.ScrollBars = RichTextBoxScrollBars.None;
+            box.BorderStyle = BorderStyle.None;
             box.Font = UiTheme.Body;
             box.BackColor = Color.White;
-            box.ForeColor = UiTheme.Text;
+            box.ForeColor = UiTheme.SubText;
             box.Location = new Point(22, 138);
             box.Size = new Size(444, 300);
             box.DetectUrls = false;
+            box.Text = "正在连接 GitHub 查询最新版本…";
             card.Controls.Add(box);
-            FillReleaseNotes(box, notes);
-            form.Shown += delegate
-            {
-                box.SelectionStart = 0;
-                box.SelectionLength = 0;
-                box.ScrollToCaret();
-            };
             AttachThinScrollbar(box, card);
+            string detailUrl = null;
             var detail = new ModernButton();
             detail.Kind = ButtonKind.Secondary;
             detail.Text = "查看详情";
             detail.Location = new Point(22, 468);
             detail.Size = new Size(120, 38);
-            detail.Click += delegate { try { Process.Start(url); } catch { } };
+            detail.Enabled = false;
+            detail.Click += delegate { if (detailUrl != null) try { Process.Start(detailUrl); } catch { } };
             card.Controls.Add(detail);
-            if (hasNew)
-            {
-                var ok = new ModernButton();
-                ok.Kind = ButtonKind.Primary;
-                ok.Text = "立即更新";
-                ok.Location = new Point(270, 468);
-                ok.Size = new Size(100, 38);
-                ok.Click += delegate { update = true; form.Close(); };
-                card.Controls.Add(ok);
-            }
+            var ok = new ModernButton();
+            ok.Kind = ButtonKind.Primary;
+            ok.Text = "立即更新";
+            ok.Location = new Point(270, 468);
+            ok.Size = new Size(100, 38);
+            ok.Visible = false;
+            ok.Click += delegate { UpdateDlgChoice = true; form.Close(); };
+            card.Controls.Add(ok);
             var close = new ModernButton();
             close.Kind = ButtonKind.Secondary;
             close.Text = "关闭";
@@ -2742,21 +2807,71 @@ partial class MuseHelper
             close.Size = new Size(86, 38);
             close.Click += delegate { form.Close(); };
             card.Controls.Add(close);
-            // 水平垂直居中：CenterParent + 以主窗口为 owner 显示，WinForms
-            // 自己处理 DPI 缩放。手算 WorkingArea 在高 DPI 下拿到的是逻辑
-            // 坐标，设到物理坐标的 Location 上会整体偏左上。无主窗口时
-            // 退回 CenterScreen。
-            if (MainFormRef != null && MainFormRef.IsHandleCreated && MainFormRef.Visible)
+
+            UpdateDlgFillAction = delegate(string latest, string notes, string url, bool hasNew, string error)
             {
-                form.StartPosition = FormStartPosition.CenterParent;
-                form.ShowDialog(MainFormRef);
+                try
+                {
+                    form.BeginInvoke(new Action(delegate
+                    {
+                        if (error != null)
+                        {
+                            lblTitle.Text = "检查更新失败";
+                            lblLatest.Text = "最新版本：未知";
+                            box.ForeColor = UiTheme.Text;
+                            box.Text = error;
+                            return;
+                        }
+                        lblTitle.Text = hasNew ? "发现新版本" : "已是最新版本";
+                        lblLatest.Text = "最新版本：v" + latest;
+                        detailUrl = url;
+                        detail.Enabled = url != null;
+                        ok.Visible = hasNew;
+                        FillReleaseNotes(box, notes);
+                        box.SelectionStart = 0;
+                        box.SelectionLength = 0;
+                        box.ScrollToCaret();
+                    }));
+                }
+                catch { }
+            };
+
+            if (UpdateDlgPending != null)
+            {
+                var pd = UpdateDlgPending;
+                UpdateDlgPending = null;
+                UpdateDlgFillAction(pd[0], pd[1], pd[2], pd[3] == "1", pd[4]);
             }
-            else
+
+            // 居中在主窗口右侧内容区（左侧菜单以外）的中心；无主窗口时屏幕居中
+            try
             {
-                form.StartPosition = FormStartPosition.CenterScreen;
-                form.ShowDialog();
+                if (MainFormRef != null && MainFormRef.IsHandleCreated && MainFormRef.Visible)
+                {
+                    int sidebarW = MainFormRef.ClientSize.Width >= 1500 ? 256 : 200;
+                    Point contentTopLeft = MainFormRef.PointToScreen(new Point(sidebarW, 0));
+                    int contentW = MainFormRef.ClientSize.Width - sidebarW;
+                    int contentH = MainFormRef.ClientSize.Height;
+                    form.Location = new Point(
+                        contentTopLeft.X + Math.Max(0, (contentW - form.Width) / 2),
+                        contentTopLeft.Y + Math.Max(0, (contentH - form.Height) / 2));
+                }
+                else
+                {
+                    Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                    form.Location = new Point(
+                        wa.Left + Math.Max(0, (wa.Width - form.Width) / 2),
+                        wa.Top + Math.Max(0, (wa.Height - form.Height) / 2));
+                }
+            }
+            catch { }
+            try { form.ShowDialog(); }
+            finally
+            {
+                UpdateDlgFillAction = null;
+                UpdateDlgForm = null;
+                UpdateDlgDone.Set();
             }
         }
-        return update;
     }
 }

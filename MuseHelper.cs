@@ -779,6 +779,8 @@ partial class MuseHelper
     {
         var thread = new Thread(new ThreadStart(delegate
         {
+            // 手动检查先弹窗显示加载状态，再发网络请求填充结果
+            if (manual) ShowUpdateDialogLoading();
             try
             {
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
@@ -821,7 +823,7 @@ partial class MuseHelper
                     {
                         string loc = resp.Headers["Location"];
                         var m = loc == null ? null : Regex.Match(loc, "/releases/tag/v?([^/?#]+)");
-                        if (m == null || !m.Success) { if (manual) ShowUpdateMessage("检查更新失败，没拿到版本信息。"); return; }
+                        if (m == null || !m.Success) { if (manual) { FillUpdateDialog(null, null, null, false, "检查更新失败，没拿到版本信息。"); WaitUpdateDialog(); } return; }
                         latest = m.Groups[1].Value;
                     }
                     downloadUrl = "https://github.com/mobaiit/muse-helper/releases/download/v" + latest + "/MuseHelper.exe";
@@ -836,14 +838,15 @@ partial class MuseHelper
                 if (CompareVersions(latest, Version) <= 0)
                 {
                     LatestVersion = null;
-                    if (manual) ShowUpdateDialog(latest, notes, htmlUrl, false);
+                    if (manual) { FillUpdateDialog(latest, notes, htmlUrl, false, null); WaitUpdateDialog(); }
                     return;
                 }
                 LatestVersion = latest;
 
                 if (manual)
                 {
-                    if (ShowUpdateDialog(latest, notes, htmlUrl, true)) ApplyUpdate(latest, downloadUrl, digest);
+                    FillUpdateDialog(latest, notes, htmlUrl, true, null);
+                    if (WaitUpdateDialog()) ApplyUpdate(latest, downloadUrl, digest);
                 }
                 else if (AutoUpdateEnabled())
                 {
@@ -858,7 +861,7 @@ partial class MuseHelper
             }
             catch (Exception ex)
             {
-                if (manual) ShowUpdateMessage("检查更新失败：" + ex.Message);
+                if (manual) { FillUpdateDialog(null, null, null, false, "检查更新失败：" + ex.Message); WaitUpdateDialog(); }
             }
         }));
         thread.IsBackground = true;
@@ -1296,7 +1299,8 @@ partial class MuseHelper
             else if (sub == "stop") result = AirPlayStop();
             else if (sub == "status") result = AirPlayStatusLine();
             else if (sub == "install") result = AirPlayInstall(null);
-            else throw new Exception("airplay 只支持 install|start|stop|status");
+            else if (sub == "diag") result = AirPlayDiagnose();
+            else throw new Exception("airplay 只支持 install|start|stop|status|diag");
             WriteOut("airplay=" + AirPlayStatusLine() + "\r\nreply=" + result + "\r\n");
         }
         else if (p[0] == "capture")
