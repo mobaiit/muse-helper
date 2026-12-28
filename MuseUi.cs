@@ -1955,7 +1955,7 @@ partial class MuseHelper
 
         // 画质预设：最低 / 拉满（一键写一组配置）；手动微调任意一项 → 自动回到「自定义」
         bool presetSyncing = false;
-        var cbPreset = airCfgCombo("画质预设", new string[] { "自定义", "最低（流畅省流）", "拉满（最高画质）" }, "airplay_preset", 22, 50);
+        var cbPreset = airCfgCombo("画质预设", new string[] { "自定义", "最低（流畅省流）", "拉满（最高画质）", "高质低负载（保时长）" }, "airplay_preset", 22, 50);
         Action markChanged = null;
 
         airCfgCard.Controls.Add(UiLabel("重启投屏生效", UiTheme.SmallBold, UiTheme.Text, 22, 102, true));
@@ -1978,11 +1978,13 @@ partial class MuseHelper
             if (markChanged != null) markChanged();
         };
 
-        var cbFps = airCfgCombo("帧率", new string[] { "30 fps（流畅推荐）", "60 fps" }, "airplay_fps", 662, 132);
-        cbFps.SelectedIndex = AirPlayCfg("airplay_fps", "30") == "60" ? 1 : 0;
+        var cbFps = airCfgCombo("帧率", new string[] { "5 fps（保时长）", "10 fps", "15 fps", "30 fps（流畅推荐）", "60 fps" }, "airplay_fps", 662, 132);
+        string[] fpsKeys = new string[] { "5", "10", "15", "30", "60" };
+        int fpsIdx = Array.IndexOf(fpsKeys, AirPlayCfg("airplay_fps", "30"));
+        cbFps.SelectedIndex = fpsIdx < 0 ? 3 : fpsIdx;
         cbFps.SelectedIndexChanged += delegate
         {
-            WriteConfigValue("airplay_fps", cbFps.SelectedIndex == 1 ? "60" : "30");
+            WriteConfigValue("airplay_fps", fpsKeys[cbFps.SelectedIndex]);
             lblAirResult.Text = "帧率已保存，下次启动投屏生效";
             if (markChanged != null) markChanged();
         };
@@ -2067,11 +2069,14 @@ partial class MuseHelper
         markChanged = delegate
         {
             if (presetSyncing) return;
-            bool matchMin = cbDecode.SelectedIndex == 0 && cbSync.SelectedIndex == 0 && cbFps.SelectedIndex == 0 && cbSize.SelectedIndex == 0
+            bool matchMin = cbDecode.SelectedIndex == 0 && cbSync.SelectedIndex == 0 && cbFps.SelectedIndex == 3 && cbSize.SelectedIndex == 0
                 && cbAudio.SelectedIndex == 0 && cbH265.SelectedIndex == 0 && cbWinSize.SelectedIndex == 1;
-            bool matchMax = cbDecode.SelectedIndex == 0 && cbSync.SelectedIndex == 1 && cbFps.SelectedIndex == 1 && cbSize.SelectedIndex == 1
+            bool matchMax = cbDecode.SelectedIndex == 0 && cbSync.SelectedIndex == 1 && cbFps.SelectedIndex == 4 && cbSize.SelectedIndex == 1
                 && cbAudio.SelectedIndex == 1 && cbH265.SelectedIndex == 1 && cbWinSize.SelectedIndex == 1;
-            int idx = matchMin ? 1 : (matchMax ? 2 : 0);
+            // 高质低负载：1080p 保画质、5fps 砍编码量，H.265 + 硬解 + 低延迟 + 关音频，保投屏时长
+            bool matchLowLoad = cbDecode.SelectedIndex == 1 && cbSync.SelectedIndex == 0 && cbFps.SelectedIndex == 0 && cbSize.SelectedIndex == 1
+                && cbAudio.SelectedIndex == 0 && cbH265.SelectedIndex == 1 && cbWinSize.SelectedIndex == 1;
+            int idx = matchMin ? 1 : (matchMax ? 2 : (matchLowLoad ? 3 : 0));
             if (cbPreset.SelectedIndex != idx)
             {
                 presetSyncing = true;
@@ -2089,19 +2094,26 @@ partial class MuseHelper
             {
                 if (pi == 1)
                 {
-                    cbDecode.SelectedIndex = 0; cbSync.SelectedIndex = 0; cbFps.SelectedIndex = 0; cbSize.SelectedIndex = 0;
+                    cbDecode.SelectedIndex = 0; cbSync.SelectedIndex = 0; cbFps.SelectedIndex = 3; cbSize.SelectedIndex = 0;
                     cbAudio.SelectedIndex = 0; cbH265.SelectedIndex = 0; cbWinSize.SelectedIndex = 1;
+                }
+                else if (pi == 2)
+                {
+                    cbDecode.SelectedIndex = 0; cbSync.SelectedIndex = 1; cbFps.SelectedIndex = 4; cbSize.SelectedIndex = 1;
+                    cbAudio.SelectedIndex = 1; cbH265.SelectedIndex = 1; cbWinSize.SelectedIndex = 1;
                 }
                 else
                 {
-                    cbDecode.SelectedIndex = 0; cbSync.SelectedIndex = 1; cbFps.SelectedIndex = 1; cbSize.SelectedIndex = 1;
-                    cbAudio.SelectedIndex = 1; cbH265.SelectedIndex = 1; cbWinSize.SelectedIndex = 1;
+                    cbDecode.SelectedIndex = 1; cbSync.SelectedIndex = 0; cbFps.SelectedIndex = 0; cbSize.SelectedIndex = 1;
+                    cbAudio.SelectedIndex = 0; cbH265.SelectedIndex = 1; cbWinSize.SelectedIndex = 1;
                 }
             }
             finally { presetSyncing = false; }
             lblAirResult.Text = pi == 1
                 ? "已套用「最低」预设：停止投屏 → 启动投屏 后生效（窗口尺寸立即生效）"
-                : "已套用「拉满」预设：停止投屏 → 启动投屏 后生效（窗口尺寸立即生效）";
+                : (pi == 2
+                    ? "已套用「拉满」预设：停止投屏 → 启动投屏 后生效（窗口尺寸立即生效）"
+                    : "已套用「高质低负载」预设（1080p@5）：停止投屏 → 启动投屏 后生效（窗口尺寸立即生效）");
         };
         markChanged();   // 启动时按当前配置显示对应预设（最低 / 拉满 / 自定义）
 
@@ -2555,7 +2567,22 @@ partial class MuseHelper
         {
             form.Text = "检查更新";
             form.ClientSize = new Size(520, 560);
-            form.StartPosition = FormStartPosition.CenterScreen;
+            form.StartPosition = FormStartPosition.Manual;
+            // 水平垂直居中：按主窗口所在屏幕的工作区居中（无主窗口时用主屏），
+            // 不靠 CenterScreen（多屏/DPI 下位置会偏）。
+            form.Load += delegate
+            {
+                try
+                {
+                    Screen scr = (MainFormRef != null && MainFormRef.IsHandleCreated)
+                        ? Screen.FromControl(MainFormRef) : Screen.PrimaryScreen;
+                    Rectangle wa = scr.WorkingArea;
+                    form.Location = new Point(
+                        wa.Left + Math.Max(0, (wa.Width - form.Width) / 2),
+                        wa.Top + Math.Max(0, (wa.Height - form.Height) / 2));
+                }
+                catch { }
+            };
             form.FormBorderStyle = FormBorderStyle.FixedDialog;
             form.MaximizeBox = false;
             form.MinimizeBox = false;

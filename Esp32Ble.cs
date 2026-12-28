@@ -68,6 +68,10 @@ partial class MuseHelper
     static DateTime Esp32LastPingOkAt = DateTime.MinValue;
     static string Esp32LastPingReply = "";
     static bool Esp32AutoReconnectStarted = false;
+    // 心跳保活：板子已连接且空闲满 20 秒，发 move 1 0 / move -1 0 净零位移，
+    // 让手机画面有变化、投屏帧持续走，防静止画面长时间无帧被回收/假冻结。
+    static long Esp32LastCmdTick = 0;
+    static bool Esp32HeartbeatStarted = false;
 
     static volatile bool Esp32LinkDown = false;
 
@@ -246,6 +250,50 @@ partial class MuseHelper
                             Esp32AutoReconnectAttempts == 0) break;
                         Thread.Sleep(1000);
                     }
+                }
+            }
+        }));
+        th.IsBackground = true;
+        th.Start();
+    }
+
+    // 心跳保活线程：只在板子已连接、没有批次在执行、距上一条板子指令
+    // 满 20 秒时发一对净零位移。发之前先抢 BatchLock（抢不到就跳过本轮），
+    // 批次执行全程持有 BatchLock，所以心跳绝不会插进正常指令中间；
+    // 抢到锁后复查连接与空闲状态，再发 move 1 0，隔 300ms 发 move -1 0，
+    // 指针回原位。没连板子（纯投屏）时不发任何东西。
+    static void StartEsp32Heartbeat()
+    {
+        if (Esp32HeartbeatStarted) return;
+        Esp32HeartbeatStarted = true;
+        var th = new Thread(new ThreadStart(delegate
+        {
+            while (true)
+            {
+                Thread.Sleep(1000);
+                try
+                {
+                    if (BatchExecuting || Esp32IsConnecting() || Esp32ManualDisconnect) continue;
+                    if (!Esp32IsConnected()) continue;
+                    long idleMs = unchecked(Environment.TickCount -
+                        (int)System.Threading.Interlocked.Read(ref Esp32LastCmdTick));
+                    if (idleMs < 20000) continue;
+                    if (!System.Threading.Monitor.TryEnter(BatchLock)) continue;
+                    try
+                    {
+                        if (BatchExecuting || !Esp32IsConnected()) continue;
+                        Esp32Command("move 1 0");
+                        Thread.Sleep(300);
+                        Esp32Command("move -1 0");
+                    }
+                    finally { System.Threading.Monitor.Exit(BatchLock); }
+                }
+                catch (Exception ex)
+                {
+                    // 心跳失败和普通指令失败走同一套断开/重连逻辑，状态如实显示；
+                    // 这里只记日志，不弹窗、不重试（下个 20 秒空闲周期再说）。
+                    Log("esp32 heartbeat failed: " + ex.Message);
+                    System.Threading.Interlocked.Exchange(ref Esp32LastCmdTick, Environment.TickCount);
                 }
             }
         }));
@@ -1376,6 +1424,7 @@ partial class MuseHelper
 
     static string Esp32Command(string command, Action<string> progress)
     {
+        System.Threading.Interlocked.Exchange(ref Esp32LastCmdTick, Environment.TickCount);
         Esp32BeginOp();
         try { return Esp32CommandInner(command, progress); }
         finally { Esp32EndOp(); }

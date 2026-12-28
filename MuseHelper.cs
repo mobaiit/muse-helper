@@ -19,8 +19,8 @@ using System.Collections.Generic;
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.3.8.0")]
-[assembly: AssemblyFileVersion("1.3.8.0")]
+[assembly: AssemblyVersion("1.3.9.0")]
+[assembly: AssemblyFileVersion("1.3.9.0")]
 
 partial class MuseHelper
 {
@@ -348,7 +348,7 @@ partial class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.3.8";
+    const string Version = "1.3.9";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -597,6 +597,7 @@ partial class MuseHelper
             mqttThread.IsBackground = true;
             mqttThread.Start();
             StartEsp32AutoReconnect();
+            StartEsp32Heartbeat();
             try { if (AirPlayRunning()) AirPlayStartWindowWatch(); } catch { }
             // 更新成功/首次安装后的第一次启动自动弹出主窗口提示新版本，
             // 靠 lastseenversion 与当前 Version 比对；版本一致的日常自启保持进托盘。

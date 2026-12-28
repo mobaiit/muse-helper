@@ -86,7 +86,7 @@ partial class MuseHelper
     }
 
     // 投屏配置（存 muse-helper-config.txt，投屏页可调，下次启动生效）：
-    // airplay_decode=auto|hw|sw，airplay_fps=30|60，airplay_sync=low|sync
+    // airplay_decode=auto|hw|sw，airplay_fps=5|10|15|30|60，airplay_sync=low|sync
     // airplay_size=portrait|portrait720|landscape，airplay_audio=on|off
     static string AirPlayCfg(string key, string def)
     {
@@ -132,7 +132,9 @@ partial class MuseHelper
     static string AirPlayArgs(bool hw)
     {
         AirPlayTuneOnce();
-        string fps = AirPlayCfg("airplay_fps", "30") == "60" ? "60" : "30";
+        string fpsCfg = AirPlayCfg("airplay_fps", "30");
+        string fps = (fpsCfg == "5" || fpsCfg == "10" || fpsCfg == "15" ||
+                      fpsCfg == "30" || fpsCfg == "60") ? fpsCfg : "30";
         string sync = AirPlayCfg("airplay_sync", "low") == "sync" ? "" : "-vsync no ";
         string dec = hw ? "-vd d3d11h264dec -vc d3d11convert -vs d3d11videosink " : "-avdec ";
         string sizeCfg = AirPlayCfg("airplay_size", "portrait720");
@@ -143,6 +145,42 @@ partial class MuseHelper
         // 管线里的 h264 解码器名换成 h265（d3d11h264dec → d3d11h265dec）。
         string h265 = AirPlayCfg("airplay_h265", "off") == "on" ? "-h265 " : "";
         return h265 + dec + audio + sync + "-s " + size + "@" + fps + " -fps " + fps + " -reset 0";
+    }
+
+    // uxplay.log 轮转：单文件上限 2MB，超了把当前日志改名为 uxplay.log.1
+    // （覆盖旧的 .1），新日志从空文件续写。启动投屏时查一次，运行中每写
+    // 200 行查一次，长投挂机日志也不会无限长大。只保留一份历史。
+    const long AirPlayLogMaxBytes = 2 * 1024 * 1024;
+    static int AirPlayLogLinesSinceCheck = 0;
+
+    static void AirPlayRotateLog(string log)
+    {
+        try
+        {
+            var fi = new FileInfo(log);
+            if (!fi.Exists || fi.Length < AirPlayLogMaxBytes) return;
+            string bak = log + ".1";
+            try { if (File.Exists(bak)) File.Delete(bak); } catch { }
+            File.Move(log, bak);
+        }
+        catch { }
+    }
+
+    static void AirPlayLogAppend(string log, object logLock, string text)
+    {
+        try
+        {
+            lock (logLock)
+            {
+                if (++AirPlayLogLinesSinceCheck >= 200)
+                {
+                    AirPlayLogLinesSinceCheck = 0;
+                    AirPlayRotateLog(log);
+                }
+                File.AppendAllText(log, text);
+            }
+        }
+        catch { }
     }
 
     static bool AirPlayLaunch(string extraArgs)
@@ -163,6 +201,7 @@ partial class MuseHelper
         psi.EnvironmentVariables["GST_REGISTRY"] = Path.Combine(UxPlayDir, "gst-registry.bin");
         AirPlayFirewallAllow();
         string log = Path.Combine(UxPlayDir, "uxplay.log");
+        AirPlayRotateLog(log);
         var proc = Process.Start(psi);
         try { proc.PriorityClass = ProcessPriorityClass.High; } catch { }
         var logLock = new object();
@@ -171,18 +210,18 @@ partial class MuseHelper
             proc.EnableRaisingEvents = true;
             proc.Exited += delegate
             {
-                try { lock (logLock) File.AppendAllText(log, "--- uxplay exited, code=" + proc.ExitCode + " ---\r\n"); } catch { }
+                AirPlayLogAppend(log, logLock, "--- uxplay exited, code=" + proc.ExitCode + " ---\r\n");
             };
         }
         catch { }
-        try { File.AppendAllText(log, "--- start " + extraArgs + " ---\r\n"); } catch { }
+        AirPlayLogAppend(log, logLock, "--- start " + extraArgs + " ---\r\n");
         System.Threading.ThreadPool.QueueUserWorkItem(delegate
         {
-            try { string line; while ((line = proc.StandardOutput.ReadLine()) != null) lock (logLock) File.AppendAllText(log, line + "\r\n"); } catch { }
+            try { string line; while ((line = proc.StandardOutput.ReadLine()) != null) AirPlayLogAppend(log, logLock, line + "\r\n"); } catch { }
         });
         System.Threading.ThreadPool.QueueUserWorkItem(delegate
         {
-            try { string line; while ((line = proc.StandardError.ReadLine()) != null) lock (logLock) File.AppendAllText(log, line + "\r\n"); } catch { }
+            try { string line; while ((line = proc.StandardError.ReadLine()) != null) AirPlayLogAppend(log, logLock, line + "\r\n"); } catch { }
         });
         System.Threading.Thread.Sleep(4000);
         return AirPlayRunning();
