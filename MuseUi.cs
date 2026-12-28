@@ -2522,7 +2522,7 @@ partial class MuseHelper
             if (s.Length == 0) continue;
             s = System.Text.RegularExpressions.Regex.Replace(s, "\\[([^\\]]+)\\]\\([^)]+\\)", "$1");
             s = s.Replace("`", "");
-            if (!first && (heading || !bullet)) box.AppendText("\n");
+            if (!first && heading) box.AppendText("\n");  // 只在标题前留空行，条目之间不加间隔
             first = false;
             if (heading)
             {
@@ -2546,6 +2546,123 @@ partial class MuseHelper
             }
             box.AppendText("\n");
         }
+        // 滚动条回到初始位置：填充时光标在文末，不重置弹窗打开就是滚到底的
+        box.SelectionStart = 0;
+        box.SelectionLength = 0;
+        box.ScrollToCaret();
+    }
+
+    // 细细的半透明浮动滚动条：原生滚动条隐藏，右边缘叠一条 4px 圆角
+    // 半透明滑块，常显不隐藏；滚轮/键盘滚动时跟随位置，也可拖动滑块滚动。
+    // 内容不超出一屏时不显示（没什么可滚的）。
+    static void AttachThinScrollbar(RichTextBox box, Control parent)
+    {
+        Func<int> getScrollY = delegate
+        {
+            IntPtr buf = System.Runtime.InteropServices.Marshal.AllocHGlobal(8);
+            try
+            {
+                SendMessage(box.Handle, 0x04DD /*EM_GETSCROLLPOS*/, IntPtr.Zero, buf);
+                return System.Runtime.InteropServices.Marshal.ReadInt32(buf, 4);
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(buf); }
+        };
+        Action<int> setScrollY = delegate(int y)
+        {
+            IntPtr buf = System.Runtime.InteropServices.Marshal.AllocHGlobal(8);
+            try
+            {
+                System.Runtime.InteropServices.Marshal.WriteInt32(buf, 0, 0);
+                System.Runtime.InteropServices.Marshal.WriteInt32(buf, 4, y);
+                SendMessage(box.Handle, 0x04DE /*EM_SETSCROLLPOS*/, IntPtr.Zero, buf);
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(buf); }
+        };
+
+        var thumb = new Panel();
+        thumb.Width = 4;
+        thumb.BackColor = Color.Transparent;
+        thumb.Cursor = Cursors.Hand;
+        parent.Controls.Add(thumb);
+        thumb.BringToFront();
+
+        Func<int> contentHeight = delegate
+        {
+            if (box.TextLength == 0) return box.ClientSize.Height;
+            Point last = box.GetPositionFromCharIndex(box.TextLength - 1);
+            // GetPositionFromCharIndex 给的是相对可视区的坐标，加上当前滚动偏移
+            return last.Y + getScrollY() + box.Font.Height + 8;
+        };
+
+        Action layout = delegate
+        {
+            try
+            {
+                int viewH = box.ClientSize.Height;
+                int contentH = contentHeight();
+                if (contentH <= viewH + 4) { thumb.Visible = false; return; }
+                int scrollY = getScrollY();
+                int thumbH = Math.Max(28, viewH * viewH / contentH);
+                int maxScroll = contentH - viewH;
+                int thumbY = box.Top + (maxScroll > 0
+                    ? (viewH - thumbH) * Math.Min(scrollY, maxScroll) / maxScroll : 0);
+                thumb.Visible = true;
+                thumb.Height = thumbH;
+                thumb.Location = new Point(box.Left + box.Width - 6, thumbY);
+                thumb.Invalidate();
+            }
+            catch { }
+        };
+
+        thumb.Paint += delegate(object sender, PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (var path = new System.Drawing.Drawing2D.GraphicsPath())
+            {
+                int w = thumb.Width, h = thumb.Height, r = w;
+                path.AddArc(0, 0, r, r, 180, 90);
+                path.AddArc(0, h - r - 1, r, r, 90, 90);
+                path.CloseFigure();
+                using (var brush = new SolidBrush(Color.FromArgb(110, 120, 130, 145)))
+                    e.Graphics.FillPath(brush, path);
+            }
+        };
+
+        bool dragging = false;
+        int dragStartY = 0, dragStartScroll = 0;
+        thumb.MouseDown += delegate(object sender, MouseEventArgs e)
+        {
+            dragging = true;
+            dragStartY = Cursor.Position.Y;
+            dragStartScroll = getScrollY();
+            thumb.Capture = true;
+        };
+        thumb.MouseMove += delegate(object sender, MouseEventArgs e)
+        {
+            if (!dragging) return;
+            int viewH = box.ClientSize.Height;
+            int contentH = contentHeight();
+            int maxScroll = Math.Max(1, contentH - viewH);
+            int thumbH = Math.Max(28, viewH * viewH / Math.Max(contentH, 1));
+            int track = Math.Max(1, viewH - thumbH);
+            int dy = Cursor.Position.Y - dragStartY;
+            int target = dragStartScroll + dy * maxScroll / track;
+            target = Math.Max(0, Math.Min(maxScroll, target));
+            setScrollY(target);
+            layout();
+        };
+        thumb.MouseUp += delegate { dragging = false; thumb.Capture = false; };
+
+        box.VScroll += delegate { layout(); };
+        box.MouseWheel += delegate { layout(); };
+        box.KeyUp += delegate { layout(); };
+        box.Resize += delegate { layout(); };
+        var timer = new System.Windows.Forms.Timer();
+        timer.Interval = 120;
+        timer.Tick += delegate { layout(); };
+        timer.Start();
+        box.Disposed += delegate { timer.Stop(); timer.Dispose(); };
+        layout();
     }
 
     // 检查更新弹窗：当前版本 / 最新版本 / 最新版本更新内容 / 查看详情（跳转仓库 release 页）
@@ -2566,24 +2683,9 @@ partial class MuseHelper
         using (var form = new Form())
         {
             form.Text = "检查更新";
+            form.FormBorderStyle = FormBorderStyle.FixedDialog;
             form.ClientSize = new Size(520, 560);
             form.StartPosition = FormStartPosition.Manual;
-            // 水平垂直居中：按主窗口所在屏幕的工作区居中（无主窗口时用主屏），
-            // 不靠 CenterScreen（多屏/DPI 下位置会偏）。
-            form.Load += delegate
-            {
-                try
-                {
-                    Screen scr = (MainFormRef != null && MainFormRef.IsHandleCreated)
-                        ? Screen.FromControl(MainFormRef) : Screen.PrimaryScreen;
-                    Rectangle wa = scr.WorkingArea;
-                    form.Location = new Point(
-                        wa.Left + Math.Max(0, (wa.Width - form.Width) / 2),
-                        wa.Top + Math.Max(0, (wa.Height - form.Height) / 2));
-                }
-                catch { }
-            };
-            form.FormBorderStyle = FormBorderStyle.FixedDialog;
             form.MaximizeBox = false;
             form.MinimizeBox = false;
             form.BackColor = UiTheme.Bg;
@@ -2600,8 +2702,8 @@ partial class MuseHelper
             card.Controls.Add(UiLabel("最新版本更新内容", UiTheme.SmallBold, UiTheme.Text, 22, 112, true));
             var box = new RichTextBox();
             box.ReadOnly = true;
-            box.ScrollBars = RichTextBoxScrollBars.Vertical;
-            box.BorderStyle = BorderStyle.FixedSingle;
+            box.ScrollBars = RichTextBoxScrollBars.None;  // 隐藏滚动条更无感，鼠标滚轮仍可滚动
+            box.BorderStyle = BorderStyle.None;  // 不用边框框住，背景与卡片同色融为一体
             box.Font = UiTheme.Body;
             box.BackColor = Color.White;
             box.ForeColor = UiTheme.Text;
@@ -2610,6 +2712,13 @@ partial class MuseHelper
             box.DetectUrls = false;
             card.Controls.Add(box);
             FillReleaseNotes(box, notes);
+            form.Shown += delegate
+            {
+                box.SelectionStart = 0;
+                box.SelectionLength = 0;
+                box.ScrollToCaret();
+            };
+            AttachThinScrollbar(box, card);
             var detail = new ModernButton();
             detail.Kind = ButtonKind.Secondary;
             detail.Text = "查看详情";
@@ -2634,6 +2743,19 @@ partial class MuseHelper
             close.Size = new Size(86, 38);
             close.Click += delegate { form.Close(); };
             card.Controls.Add(close);
+            // 水平垂直居中：显示前按主窗口所在屏幕的工作区算好 Location
+            // （无主窗口时用主屏）。不能放 Load 里设：ShowDialog 的初始
+            // 位置在 Load 之前就定好了，Load 里改 Location 不生效。
+            try
+            {
+                Screen scr = (MainFormRef != null && MainFormRef.IsHandleCreated)
+                    ? Screen.FromControl(MainFormRef) : Screen.PrimaryScreen;
+                Rectangle wa = scr.WorkingArea;
+                form.Location = new Point(
+                    wa.Left + Math.Max(0, (wa.Width - form.Width) / 2),
+                    wa.Top + Math.Max(0, (wa.Height - form.Height) / 2));
+            }
+            catch { }
             form.ShowDialog();
         }
         return update;
