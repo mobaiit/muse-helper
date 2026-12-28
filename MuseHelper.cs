@@ -15,12 +15,13 @@ using System.Text;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Collections.Generic;
+using System.Web.Script.Serialization;
 
 [assembly: AssemblyTitle("Muse小助手")]
 [assembly: AssemblyProduct("Muse小助手")]
 [assembly: AssemblyDescription("Muse小助手：给 Muse 当手的 Windows 常驻小助手")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyFileVersion("1.4.1.0")]
 
 partial class MuseHelper
 {
@@ -416,7 +417,7 @@ partial class MuseHelper
     static Random Rnd = new Random();
     static int Jitter(int v, int amt) { return v + Rnd.Next(-amt, amt + 1); }
     static string InstallPath { get { return Path.Combine(AppDir, "MuseHelper.exe"); } }
-    const string Version = "1.4.0";
+    const string Version = "1.4.1";
     const string UpdateApi = "https://api.github.com/repos/mobaiit/muse-helper/releases/latest";
     static string ConfigFile { get { return Path.Combine(AppDir, "muse-helper-config.txt"); } }
     static string LatestVersion = null;
@@ -844,6 +845,50 @@ partial class MuseHelper
         return 0;
     }
     // 检查永远做（启动时 + 每 6 小时）；开关只决定查到新版后自动装还是只提示。手动检查弹窗确认。
+    static bool TryParseReleaseJson(string json, out string latest, out string downloadUrl,
+        out string digest, out string notes, out string htmlUrl)
+    {
+        latest = null; downloadUrl = null; digest = null; notes = null; htmlUrl = null;
+        try
+        {
+            var ser = new JavaScriptSerializer();
+            ser.MaxJsonLength = 8 * 1024 * 1024;
+            var root = ser.DeserializeObject(json) as Dictionary<string, object>;
+            if (root == null) return false;
+            object value;
+            if (root.TryGetValue("tag_name", out value) && value != null)
+                latest = value.ToString().Trim().TrimStart('v', 'V');
+            if (root.TryGetValue("body", out value) && value != null) notes = value.ToString();
+            if (root.TryGetValue("html_url", out value) && value != null) htmlUrl = value.ToString();
+            object assetsObj;
+            if (root.TryGetValue("assets", out assetsObj))
+            {
+                var assets = assetsObj as object[];
+                if (assets != null)
+                {
+                    foreach (object assetObj in assets)
+                    {
+                        var asset = assetObj as Dictionary<string, object>;
+                        if (asset == null) continue;
+                        string name = "", url = "", assetDigest = "";
+                        if (asset.TryGetValue("name", out value) && value != null) name = value.ToString();
+                        if (asset.TryGetValue("browser_download_url", out value) && value != null) url = value.ToString();
+                        if (asset.TryGetValue("digest", out value) && value != null) assetDigest = value.ToString();
+                        if (name.Equals("MuseHelper.exe", StringComparison.OrdinalIgnoreCase) && url.Length > 0)
+                        {
+                            downloadUrl = url;
+                            if (assetDigest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                                digest = assetDigest.Substring(7).ToLowerInvariant();
+                            break;
+                        }
+                    }
+                }
+            }
+            return !string.IsNullOrEmpty(latest);
+        }
+        catch { return false; }
+    }
+
     static void CheckForUpdate(bool manual)
     {
         if (Interlocked.Exchange(ref UpdateCheckRunning, 1) != 0) return;
@@ -870,16 +915,8 @@ partial class MuseHelper
                     using (var resp = (HttpWebResponse)apiReq.GetResponse())
                     using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8, true))
                         json = sr.ReadToEnd();
-                    var tagMatch = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([^\"]+)\"");
-                    if (tagMatch.Success) latest = tagMatch.Groups[1].Value;
-                    foreach (Match m in Regex.Matches(json, "\"browser_download_url\"\\s*:\\s*\"([^\"]*MuseHelper\\.exe)\""))
-                        downloadUrl = m.Groups[1].Value;
-                    var digestMatch = Regex.Match(json, "\"digest\"\\s*:\\s*\"sha256:([0-9a-fA-F]+)\"");
-                    if (digestMatch.Success) digest = digestMatch.Groups[1].Value.ToLowerInvariant();
-                    var bodyMatch = Regex.Match(json, "\"body\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
-                    if (bodyMatch.Success) notes = JsonUnescape(bodyMatch.Groups[1].Value);
-                    var urlMatch = Regex.Match(json, "\"html_url\"\\s*:\\s*\"([^\"]+)\"");
-                    if (urlMatch.Success) htmlUrl = urlMatch.Groups[1].Value;
+                    if (!TryParseReleaseJson(json, out latest, out downloadUrl, out digest, out notes, out htmlUrl))
+                        throw new Exception("GitHub Release JSON 格式无效或缺少版本号");
                 }
                 catch (Exception ex) { latest = null; downloadUrl = null; digest = null; notes = null; htmlUrl = null; Log("update api failed: " + ex.Message); }
                 if (latest == null || downloadUrl == null)
@@ -1143,6 +1180,27 @@ partial class MuseHelper
             return files;
         }
         catch { return new string[0]; }
+    }
+
+    static void CleanupQueueDoneFiles()
+    {
+        try
+        {
+            if (!Directory.Exists(QueueDir)) return;
+            DateTime cutoff = DateTime.Now.AddDays(-7);
+            string[] files = Directory.GetFiles(QueueDir, "*.done");
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < files.Length; i++)
+            {
+                try
+                {
+                    var fi = new FileInfo(files[i]);
+                    if (fi.LastWriteTime < cutoff || files.Length - i > 200) fi.Delete();
+                }
+                catch { }
+            }
+        }
+        catch { }
     }
 
     static bool IsInputCommand(string t)
@@ -1578,6 +1636,7 @@ partial class MuseHelper
                 // 刚进文件模式：清旧指令防重放、建队列、挂监听
                 try { Directory.CreateDirectory(QueueDir); } catch { }
                 try { File.WriteAllText(CmdFile, ""); } catch { }
+                CleanupQueueDoneFiles();
                 try
                 {
                     watcher = new FileSystemWatcher(AppDir, Path.GetFileName(CmdFile));

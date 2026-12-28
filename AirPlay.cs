@@ -12,7 +12,9 @@ partial class MuseHelper
 {
     static string UxPlayDir { get { return Path.Combine(AppDir, "uxplay"); } }
     static string UxPlayExe { get { return Path.Combine(UxPlayDir, "uxplay.exe"); } }
+    static string UxPlayVersionFile { get { return Path.Combine(UxPlayDir, "uxplay-version.txt"); } }
     const string UxPlayDownloadUrl = "https://github.com/mobaiit/muse-helper/releases/download/v1.3.8/uxplay-win64.zip";
+    const string UxPlayComponentVersion = "1.74";
     const string AirPlayName = "MuseHelper-AirPlay";
 
     static bool UxPlayInstalled()
@@ -22,8 +24,39 @@ partial class MuseHelper
 
     static Process[] UxPlayProcesses()
     {
-        try { return Process.GetProcessesByName("uxplay"); }
+        try
+        {
+            string expected = Path.GetFullPath(UxPlayExe);
+            var list = new System.Collections.Generic.List<Process>();
+            foreach (var p in Process.GetProcessesByName("uxplay"))
+            {
+                bool ours = false;
+                try
+                {
+                    string path = p.MainModule.FileName;
+                    ours = !string.IsNullOrEmpty(path) &&
+                        string.Equals(Path.GetFullPath(path), expected, StringComparison.OrdinalIgnoreCase);
+                }
+                catch { }
+                if (ours) list.Add(p); else try { p.Dispose(); } catch { }
+            }
+            return list.ToArray();
+        }
         catch { return new Process[0]; }
+    }
+
+    static string UxPlayInstalledVersion()
+    {
+        try
+        {
+            if (File.Exists(UxPlayVersionFile))
+            {
+                string v = File.ReadAllText(UxPlayVersionFile).Trim();
+                if (v.Length > 0) return v;
+            }
+        }
+        catch { }
+        return "未知";
     }
 
     static bool AirPlayRunning()
@@ -36,7 +69,8 @@ partial class MuseHelper
     static string AirPlayStatusLine()
     {
         if (!UxPlayInstalled()) return "未安装投屏组件";
-        return AirPlayRunning() ? "投屏运行中（" + AirPlayName + "）" : "已安装，未运行";
+        string v = UxPlayInstalledVersion();
+        return AirPlayRunning() ? "投屏运行中（" + AirPlayName + "，UxPlay " + v + "）" : "已安装 UxPlay " + v + "，未运行";
     }
 
     static string AirPlayGuideText()
@@ -79,6 +113,7 @@ partial class MuseHelper
             try { File.Delete(zip); } catch { }
             try { File.Delete(Path.Combine(UxPlayDir, "gst-registry.bin")); } catch { }
             if (!UxPlayInstalled()) return "解压完成但没找到 uxplay.exe，组件包可能不完整";
+            try { File.WriteAllText(UxPlayVersionFile, UxPlayComponentVersion); } catch { }
             AirPlayWriteRecommended();  // 安装后默认配置 = 推荐配置
             return "投屏组件安装完成，点「启动投屏」即可";
         }
@@ -266,6 +301,7 @@ partial class MuseHelper
         string log = Path.Combine(UxPlayDir, "uxplay.log");
         AirPlayRotateLog(log);
         var proc = Process.Start(psi);
+        if (proc == null) return false;
         try { proc.PriorityClass = ProcessPriorityClass.High; } catch { }
         var logLock = new object();
         try
@@ -286,7 +322,14 @@ partial class MuseHelper
         {
             try { string line; while ((line = proc.StandardError.ReadLine()) != null) AirPlayLogAppend(log, logLock, line + "\r\n"); } catch { }
         });
-        System.Threading.Thread.Sleep(4000);
+        // 进程启动不等于 UxPlay 已经完成初始化。短轮询避免网络或 GStreamer
+        // 初始化稍慢时误报失败，同时在组件立即退出时尽快返回真实结果。
+        for (int i = 0; i < 40; i++)
+        {
+            try { if (proc.HasExited) return false; } catch { }
+            if (AirPlayRunning()) return true;
+            System.Threading.Thread.Sleep(250);
+        }
         return AirPlayRunning();
     }
 
@@ -327,12 +370,33 @@ partial class MuseHelper
     {
         try
         {
-            var psi = new ProcessStartInfo();
-            psi.FileName = "netsh.exe";
-            psi.Arguments = "advfirewall firewall add rule name=\"MuseHelper UxPlay\" dir=in action=allow program=\"" + UxPlayExe + "\" enable=yes";
-            psi.UseShellExecute = false;
-            psi.CreateNoWindow = true;
-            using (var pr = Process.Start(psi)) pr.WaitForExit(5000);
+            string[] names = new string[] { "MuseHelper UxPlay In", "MuseHelper UxPlay Out" };
+            var old = new ProcessStartInfo();
+            old.FileName = "netsh.exe";
+            old.Arguments = "advfirewall firewall delete rule name=\"MuseHelper UxPlay\"";
+            old.UseShellExecute = false;
+            old.CreateNoWindow = true;
+            using (var oldPr = Process.Start(old)) oldPr.WaitForExit(5000);
+            foreach (string name in names)
+            {
+                var del = new ProcessStartInfo();
+                del.FileName = "netsh.exe";
+                del.Arguments = "advfirewall firewall delete rule name=\"" + name + "\"";
+                del.UseShellExecute = false;
+                del.CreateNoWindow = true;
+                using (var pr = Process.Start(del)) pr.WaitForExit(5000);
+            }
+            string[] dirs = new string[] { "in", "out" };
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                var add = new ProcessStartInfo();
+                add.FileName = "netsh.exe";
+                add.Arguments = "advfirewall firewall add rule name=\"" + names[i] + "\" dir=" + dirs[i] +
+                    " action=allow program=\"" + UxPlayExe + "\" enable=yes profile=any";
+                add.UseShellExecute = false;
+                add.CreateNoWindow = true;
+                using (var pr = Process.Start(add)) pr.WaitForExit(5000);
+            }
         }
         catch { }
     }
@@ -376,6 +440,38 @@ partial class MuseHelper
 
         sb.AppendLine();
         sb.AppendLine("【网卡】默认路由出口 IP：" + (defaultIp.Length > 0 ? defaultIp : "未知"));
+        string wlanInfo = "";
+        try
+        {
+            wlanInfo = RunCapture("netsh.exe", "wlan show interfaces");
+            string[] wl = wlanInfo.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string line in wl)
+            {
+                string t = line.Trim();
+                if (t.StartsWith("SSID", StringComparison.OrdinalIgnoreCase) ||
+                    t.StartsWith("State", StringComparison.OrdinalIgnoreCase) ||
+                    t.StartsWith("状态", StringComparison.OrdinalIgnoreCase)) sb.AppendLine("  " + t);
+            }
+        }
+        catch { }
+        string profileInfo = "";
+        try
+        {
+            profileInfo = RunCapture("powershell.exe", "-NoProfile -Command \"Get-NetConnectionProfile | ForEach-Object { $_.InterfaceAlias + '|' + $_.NetworkCategory + '|' + $_.IPv4Connectivity }\"");
+            string[] profiles = profileInfo.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string line in profiles) sb.AppendLine("  网络配置：" + line.Trim());
+            if (profileInfo.IndexOf("|Public|", StringComparison.OrdinalIgnoreCase) >= 0)
+                issues.Add("当前网卡是 Windows 公用网络，建议改为专用网络后重启投屏；公用网络可能拦截 AirPlay 发现");
+        }
+        catch { }
+        try
+        {
+            string joins = RunCapture("netsh.exe", "interface ip show joins");
+            bool mdns = joins.IndexOf("224.0.0.251", StringComparison.OrdinalIgnoreCase) >= 0;
+            sb.AppendLine("  mDNS 组播 224.0.0.251：" + (mdns ? "已加入" : "未发现"));
+            if (!mdns) issues.Add("当前没有发现 mDNS 组播加入记录，AirPlay 设备广播可能无法发出");
+        }
+        catch { }
         bool defaultVirtual = false, hasLan = false;
         try
         {
@@ -437,7 +533,7 @@ partial class MuseHelper
         {
             var psi = new ProcessStartInfo();
             psi.FileName = "netsh.exe";
-            psi.Arguments = "advfirewall firewall show rule name=\"MuseHelper UxPlay\"";
+            psi.Arguments = "advfirewall firewall show rule name=\"MuseHelper UxPlay In\"";
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.RedirectStandardOutput = true;
@@ -445,14 +541,35 @@ partial class MuseHelper
             {
                 string outp = pr.StandardOutput.ReadToEnd();
                 pr.WaitForExit(5000);
-                fwRule = outp.Contains("MuseHelper UxPlay") && !outp.Contains("No rules");
+                fwRule = outp.IndexOf("MuseHelper UxPlay", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    outp.IndexOf("No rules", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    outp.IndexOf("没有规则", StringComparison.OrdinalIgnoreCase) < 0;
+            }
+        }
+        catch { }
+        bool fwOutRule = false;
+        try
+        {
+            var psi = new ProcessStartInfo();
+            psi.FileName = "netsh.exe";
+            psi.Arguments = "advfirewall firewall show rule name=\"MuseHelper UxPlay Out\"";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            using (var pr = Process.Start(psi))
+            {
+                string outp = pr.StandardOutput.ReadToEnd();
+                pr.WaitForExit(5000);
+                fwOutRule = outp.IndexOf("MuseHelper UxPlay Out", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    outp.IndexOf("No rules", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    outp.IndexOf("没有规则", StringComparison.OrdinalIgnoreCase) < 0;
             }
         }
         catch { }
         sb.AppendLine();
-        sb.AppendLine("【防火墙】UxPlay 放行规则：" + (fwRule ? "已存在" : "未找到"));
-        if (!fwRule)
-            issues.Add("防火墙没有 UxPlay 放行规则，手机连接会被拦。以管理员运行小助手后重启投屏会自动添加，或手动在 Windows 安全中心放行 uxplay.exe（专用+公用）");
+        sb.AppendLine("【防火墙】UxPlay 入站/出站规则：" + (fwRule ? "入站已存在" : "入站缺失") + " / " + (fwOutRule ? "出站已存在" : "出站缺失"));
+        if (!fwRule || !fwOutRule)
+            issues.Add("防火墙缺少 UxPlay 入站或出站放行规则，重启投屏会自动修复；也可手动放行 uxplay.exe（专用+公用）");
 
         sb.AppendLine();
         if (issues.Count == 0)
@@ -493,6 +610,7 @@ partial class MuseHelper
             if (Directory.Exists(UxPlayDir)) Directory.Delete(UxPlayDir, true);
             string zip = Path.Combine(AppDir, "uxplay-win64.zip");
             try { if (File.Exists(zip)) File.Delete(zip); } catch { }
+            try { if (File.Exists(UxPlayVersionFile)) File.Delete(UxPlayVersionFile); } catch { }
             return UxPlayInstalled() ? "卸载失败：目录还在" : "投屏组件已卸载";
         }
         catch (Exception ex) { return "卸载失败：" + ex.Message; }
