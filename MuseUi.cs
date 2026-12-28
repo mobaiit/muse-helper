@@ -2696,7 +2696,21 @@ partial class MuseHelper
         thumb.MouseUp += delegate { dragging = false; thumb.Capture = false; };
 
         box.VScroll += delegate { layout(); };
-        box.MouseWheel += delegate { layout(); };
+        // 无原生滚动条时滚轮默认不滚（尤其没焦点时），手动按行滚动
+        box.MouseEnter += delegate { if (!box.Focused) box.Focus(); };
+        box.MouseWheel += delegate(object sender, MouseEventArgs e)
+        {
+            int viewH = box.ClientSize.Height;
+            int contentH = contentHeight();
+            int maxScroll = Math.Max(0, contentH - viewH);
+            if (maxScroll <= 0) return;
+            int lines = -e.Delta / 120 * 3;
+            if (lines == 0) lines = e.Delta > 0 ? -1 : 1;
+            int target = getScrollY() + lines * box.Font.Height;
+            target = Math.Max(0, Math.Min(maxScroll, target));
+            setScrollY(target);
+            layout();
+        };
         box.KeyUp += delegate { layout(); };
         box.Resize += delegate { layout(); };
         layout();

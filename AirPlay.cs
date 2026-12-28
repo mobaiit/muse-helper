@@ -129,6 +129,54 @@ partial class MuseHelper
         AirPlayWriteRecommended();
     }
 
+    // 找物理网卡 MAC：优先默认路由出口 IP 对应的物理网卡，
+    // 其次第一块带网关的物理网卡。找不到返回空（让 UxPlay 自己挑）。
+    static string AirPlayPhysicalMac()
+    {
+        try
+        {
+            string defaultIp = "";
+            try
+            {
+                using (var udp = new System.Net.Sockets.UdpClient())
+                {
+                    udp.Connect("8.8.8.8", 53);
+                    defaultIp = ((System.Net.IPEndPoint)udp.Client.LocalEndPoint).Address.ToString();
+                }
+            }
+            catch { }
+            string fallback = "";
+            foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                if (nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                string desc = (nic.Description + " " + nic.Name).ToLowerInvariant();
+                bool virt = desc.Contains("hyper-v") || desc.Contains("virtual") ||
+                    desc.Contains("tailscale") || desc.Contains("tun") || desc.Contains("docker") ||
+                    desc.Contains("vmware") || desc.Contains("virtualbox") || desc.Contains("wintun") ||
+                    desc.Contains("clash") || desc.Contains("mihomo") || desc.Contains("meta");
+                if (virt) continue;
+                var props = nic.GetIPProperties();
+                string ip = "", gw = "";
+                foreach (var ua in props.UnicastAddresses)
+                    if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        ip = ua.Address.ToString();
+                foreach (var g in props.GatewayAddresses)
+                    if (g.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        gw = g.Address.ToString();
+                if (ip.Length == 0) continue;
+                byte[] macBytes = nic.GetPhysicalAddress().GetAddressBytes();
+                if (macBytes.Length != 6) continue;
+                string mac = string.Join(":", Array.ConvertAll(macBytes,
+                    delegate(byte b) { return b.ToString("x2"); }));
+                if (ip == defaultIp) return mac;
+                if (fallback.Length == 0 && gw.Length > 0) fallback = mac;
+            }
+            return fallback;
+        }
+        catch { return ""; }
+    }
+
     static string AirPlayArgs(bool hw)
     {
         AirPlayTuneOnce();
@@ -144,7 +192,11 @@ partial class MuseHelper
         // -h265：开启 ScreenMultiCodec（HEVC，最高 4K）；UxPlay 会为 h265 另建一条管线并把
         // 管线里的 h264 解码器名换成 h265（d3d11h264dec → d3d11h265dec）。
         string h265 = AirPlayCfg("airplay_h265", "off") == "on" ? "-h265 " : "";
-        return h265 + dec + audio + sync + "-s " + size + "@" + fps + " -fps " + fps + " -reset 0";
+        // 指定物理网卡 MAC：UxPlay 自己挑 MAC 时会挑到 Hyper-V/WSL 虚拟网卡，
+        // 身份和广播都容易走错；小助手按默认路由的物理网卡传 -m 固定下来。
+        string mac = AirPlayPhysicalMac();
+        string m = mac.Length > 0 ? "-m " + mac + " " : "";
+        return m + h265 + dec + audio + sync + "-s " + size + "@" + fps + " -fps " + fps + " -reset 0";
     }
 
     // uxplay.log 轮转：单文件上限 2MB，超了把当前日志改名为 uxplay.log.1
