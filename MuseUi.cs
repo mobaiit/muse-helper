@@ -703,41 +703,66 @@ partial class MuseHelper
         channelCard.Location = new Point(28, 84);
         channelCard.Size = new Size(innerW, 78);
         pageMqtt.Controls.Add(channelCard);
-        // 通道卡一行排布：左通道切换，右「MQTT 连接」+开关+状态标签同行居中。
+        // 通道卡顶部一栏从左到右：渠道切换（公共MQTT / EMQX Cloud）、
+        // 连接状态、连接开关、一键复制连接信息、文件位置。
+        // 右侧组整体右对齐（refresh 按缩放后宽度重摆），间距拉开不重叠。
         var publicBtn = new ModernButton();
-        publicBtn.Text = "公共 broker";
+        publicBtn.Text = "公共MQTT";
         publicBtn.Glyph = "\uE774";
         publicBtn.Location = new Point(20, 20);
-        publicBtn.Size = new Size(160, 38);
+        publicBtn.Size = new Size(140, 38);
         channelCard.Controls.Add(publicBtn);
         var emqxBtn = new ModernButton();
         emqxBtn.Text = "EMQX Cloud";
         emqxBtn.Glyph = "\uE753";
-        emqxBtn.Location = new Point(192, 20);
-        emqxBtn.Size = new Size(180, 38);
+        emqxBtn.Location = new Point(172, 20);
+        emqxBtn.Size = new Size(164, 38);
         channelCard.Controls.Add(emqxBtn);
-        // 是否启用 MQTT 由工作模式决定（运行状态页二选一），这里不再放开关。
+        // 连接状态 pill：如实显示已连接/未连接/重连中/已断开等
         var mqttStateTag = new TagLabel();
         mqttStateTag.ShowDot = true;
         mqttStateTag.Set(UiMqttText(MqttState), UiMqttBack(MqttState), UiMqttColor(MqttState));
-        mqttStateTag.Location = new Point(channelCard.Width - 22 - mqttStateTag.Width, 22);
+        mqttStateTag.Location = new Point(470, 22);
         channelCard.Controls.Add(mqttStateTag);
-        // MQTT 连接开关（Toggle）：开=启用（状态同步已连接/重连中），
+        // 连接开关（Toggle）：开=启用（状态同步已连接/重连中），
         // 关=手动断开（状态已断开，不自动重连，跨重启保持关）。
         // 与工作模式切换区分：关开关不等于切文件模式。
-        var mqttToggleLabel = UiLabel("MQTT 连接", UiTheme.TagFont, UiTheme.Text,
-            channelCard.Width - 22 - mqttStateTag.Width - 18 - 56 - 18 - 96, 28, true);
-        channelCard.Controls.Add(mqttToggleLabel);
         var mqttToggle = new ToggleSwitch();
         mqttToggle.Checked = !MqttManualOff;
-        mqttToggle.Location = new Point(channelCard.Width - 22 - mqttStateTag.Width - 18 - 56, 23);
+        mqttToggle.Location = new Point(574, 23);
         mqttToggle.Size = new Size(56, 32);
+        uiTips.SetToolTip(mqttToggle, "MQTT 连接开关：关=手动断开，不自动重连");
         mqttToggle.CheckedChanged += delegate
         {
             SetMqttManualOff(!mqttToggle.Checked);
             if (refresh != null) refresh();
         };
         channelCard.Controls.Add(mqttToggle);
+        // 一键复制连接信息：复制已保存生效的配置（点击处理在下方表单建好后挂，
+        // 要先核对界面有没有未保存改动），格式与配置文件一致，发给 AI 可自动连接。
+        var copyConnBtn = new ModernButton();
+        copyConnBtn.Kind = ButtonKind.Secondary;
+        copyConnBtn.Glyph = "\uE8C8";
+        copyConnBtn.Text = "一键复制连接信息";
+        copyConnBtn.Location = new Point(648, 20);
+        copyConnBtn.Size = new Size(196, 38);
+        uiTips.SetToolTip(copyConnBtn,
+            "复制已保存生效的连接信息（与配置文件格式一致），发给AI可自动连接。有未保存改动时请先保存再复制。");
+        channelCard.Controls.Add(copyConnBtn);
+        // 文件位置：原 Broker 卡片里的「配置文件位置」移到顶部栏，行为不变
+        var cfgPathBtn = new ModernButton();
+        cfgPathBtn.Kind = ButtonKind.Secondary;
+        cfgPathBtn.Glyph = "\uE838";
+        cfgPathBtn.Text = "文件位置";
+        cfgPathBtn.Location = new Point(858, 20);
+        cfgPathBtn.Size = new Size(104, 38);
+        uiTips.SetToolTip(cfgPathBtn, "点击打开配置文件所在文件夹");
+        cfgPathBtn.Click += delegate
+        {
+            try { Process.Start("explorer.exe", "/select,\"" + MqttConfigFile + "\""); }
+            catch (Exception ex) { showToast("打开失败", "无法打开配置文件位置：" + ex.Message, ToastKind.Error); }
+        };
+        channelCard.Controls.Add(cfgPathBtn);
 
         // ---------- 公共 broker 面板 ----------
         // 与 EMQX 子页同规格放大：标签 11pt 加粗、说明 10.5pt、输入框 11pt 高 50。
@@ -757,19 +782,12 @@ partial class MuseHelper
         publicPanel.Controls.Add(cardConn);
         var connTitle = UiLabel("Broker 连接", UiTheme.H2, UiTheme.Text, 22, 16, true);
         cardConn.Controls.Add(connTitle);
-        var cfgPathLabel = UiLabel("配置文件位置", pubDescFont, UiTheme.Text, 190, 24, true);
-        makeLink(cfgPathLabel, "点击打开配置文件所在文件夹", delegate
-        {
-            try { Process.Start("explorer.exe", "/select,\"" + MqttConfigFile + "\""); }
-            catch (Exception ex) { showToast("打开失败", "无法打开配置文件位置：" + ex.Message, ToastKind.Error); }
-        });
-        cardConn.Controls.Add(cfgPathLabel);
         addTipAfter(cardConn, "配置文件：%LOCALAPPDATA%\\MuseHelper\\muse-helper-mqtt.json。\r\n更换主题或密钥后旧配置立即失效，智能体需重新读取配置。", connTitle);
-        var pubDesc = UiLabel("公共 broker 连接信息。主题前缀和密钥用于加密签名，智能体读取配置文件后才能发指令；更换后旧配置立即失效。", pubDescFont, UiTheme.SubText, 22, 52, false);
+        var pubDesc = UiLabel("公共MQTT连接信息。主题前缀和密钥用于加密签名，智能体读取配置文件后才能发指令；更换后旧配置立即失效。", pubDescFont, UiTheme.SubText, 22, 52, false);
         pubDesc.Size = new Size(innerW - 44, 48);
         cardConn.Controls.Add(pubDesc);
         uiTips.SetToolTip(pubDesc, pubDesc.Text);
-        pubDesc.Text = "公共 broker 连接信息。";
+        pubDesc.Text = "公共MQTT连接信息。";
         Action<string, int, int> fieldLabel = delegate(string text, int x, int y)
         {
             cardConn.Controls.Add(UiLabel(text, pubLabelFont, UiTheme.SubText, x, y, true));
@@ -961,7 +979,7 @@ partial class MuseHelper
         emqxPanel.Controls.Add(emqxConnCard);
         var emqxConnTitle = UiLabel("部署连接信息", UiTheme.H2, UiTheme.Text, 22, 16, true);
         emqxConnCard.Controls.Add(emqxConnTitle);
-        addTipAfter(emqxConnCard, "EMQX Serverless 不支持通过 Platform API 创建 MQTT 账号：请到控制台 → 访问控制 → 认证，添加该部署的 MQTT 用户名/密码后填到上面，再点「保存并重连」。\r\nBroker 地址请填域名不要填 IP：TLS 证书按域名校验（SNI），填 IP 会握手失败。status 回执里 mqtt=connected 即成功；长期无连接部署可能被系统暂停，连接失败时可在页面右上角看到状态，也可一键切回公共 broker。", emqxConnTitle);
+        addTipAfter(emqxConnCard, "EMQX Serverless 不支持通过 Platform API 创建 MQTT 账号：请到控制台 → 访问控制 → 认证，添加该部署的 MQTT 用户名/密码后填到上面，再点「保存并重连」。\r\nBroker 地址请填域名不要填 IP：TLS 证书按域名校验（SNI），填 IP 会握手失败。status 回执里 mqtt=connected 即成功；长期无连接部署可能被系统暂停，连接失败时可在页面右上角看到状态，也可一键切回公共MQTT。", emqxConnTitle);
         var emqxConnDesc = UiLabel("部署的 Broker 连接信息。Broker 地址填域名不要填 IP，TLS 证书按域名校验。用户名/密码在 EMQX 控制台「访问控制 → 认证」里添加。", emqxDescFont, UiTheme.SubText, 22, 52, false);
         emqxConnDesc.Size = new Size(innerW - 44, 48);
         emqxConnCard.Controls.Add(emqxConnDesc);
@@ -1222,11 +1240,55 @@ partial class MuseHelper
             // 配置本身没问题时，等真实连接结果再提示一次成功/失败
             pendingResult = WorkMode == "mqtt" && noticeColor == UiTheme.Info;
             pendingSince = DateTime.Now;
-            pendingChannelName = next.Channel == "public" ? "公共 broker" : "EMQX Cloud";
+            pendingChannelName = next.Channel == "public" ? "公共MQTT" : "EMQX Cloud";
             if (refresh != null) refresh();
         };
         pubSaveBtn.Click += delegate { saveConfig(); };
         emqxSaveBtn.Click += delegate { saveConfig(); };
+
+        // 一键复制连接信息：只复制已保存生效的配置。界面上有未保存改动
+        // （含切了渠道还没保存）时先提示保存，避免把半成品发出去。
+        // 复制内容只进本机剪贴板，绝不写日志。
+        copyConnBtn.Click += delegate
+        {
+            bool unsaved = selectedChannel != cfg.Channel;
+            if (!unsaved && selectedChannel == "public")
+            {
+                int p;
+                int port = int.TryParse(pubPortBox.Text.Trim(), out p) ? p : 1883;
+                unsaved = pubBrokerBox.Text.Trim() != cfg.PublicBroker ||
+                    port != cfg.PublicPort || pubTlsToggle.Checked != cfg.PublicTls ||
+                    pubUserBox.Text.Trim() != cfg.PublicUsername ||
+                    pubPassBox.Text != cfg.PublicPassword ||
+                    pubTopicBox.Text.Trim() != cfg.Topic ||
+                    pubKeyBox.Text.Trim() != cfg.Key;
+            }
+            else if (!unsaved)
+            {
+                int p;
+                int port = int.TryParse(emqxPortBox.Text.Trim(), out p) ? p : 8883;
+                unsaved = emqxBrokerBox.Text.Trim() != cfg.EmqxBroker ||
+                    port != cfg.EmqxPort || emqxTlsToggle.Checked != cfg.EmqxTls ||
+                    emqxUserBox.Text.Trim() != cfg.EmqxUsername ||
+                    emqxPassBox.Text != cfg.EmqxPassword ||
+                    emqxTopicBox.Text.Trim() != cfg.Topic ||
+                    emqxKeyBox.Text.Trim() != cfg.Key;
+            }
+            if (unsaved)
+            {
+                showToast("Muse小助手", "有未保存的修改，请先点「保存并重连」再复制连接信息。", ToastKind.Warning);
+                return;
+            }
+            try
+            {
+                Clipboard.SetText(MqttConnectionInfoJson(cfg));
+                showToast("Muse小助手", "已复制连接信息，发给AI可自动连接电脑", ToastKind.Success);
+            }
+            catch (Exception ex)
+            {
+                showToast("复制失败", "无法写入剪贴板：" + ex.Message, ToastKind.Error);
+            }
+        };
 
         createBtn.Click += delegate
         {
@@ -2406,7 +2468,7 @@ partial class MuseHelper
             lblUpdateState.Text = "当前版本 v" + Version + (LatestVersion != null ? " · 发现新版本 v" + LatestVersion : " · 已是最新");
 
             mqttSubLabel.Text = mqttMode
-                ? UiMqttText(MqttState) + " · " + (cfg.Channel == "emqx" ? "EMQX Cloud" : "公共 broker")
+                ? UiMqttText(MqttState) + " · " + (cfg.Channel == "emqx" ? "EMQX Cloud" : "公共MQTT")
                     + " :" + cfg.Port + (cfg.Tls ? " · TLS" : "")
                 : "muse-helper-cmd.txt / 队列目录";
             mqttSubLabel.ForeColor = mqttMode ? UiMqttColor(MqttState) : UiTheme.SubText;
@@ -2422,14 +2484,17 @@ partial class MuseHelper
             lastDescLabel.Text = LastCommandDesc.Length > 0 ? LastCommandDesc : "还没有执行过指令";
 
             mqttStateTag.Set(UiMqttText(MqttState), UiMqttBack(MqttState), UiMqttColor(MqttState));
-            // 按缩放后坐标摆，与 applyLayout 恢复窗口时的位置完全一致，不跳
-            int tagRight = channelCard.Width - (int)Math.Round(22 * layoutSx);
-            int gap = (int)Math.Round(18 * layoutSx);
-            mqttStateTag.Location = new Point(tagRight - mqttStateTag.Width, (int)Math.Round(22 * layoutSy));
-            mqttToggle.Location = new Point(tagRight - mqttStateTag.Width - gap - mqttToggle.Width,
+            // 顶部栏右侧组整体右对齐：连接状态 → 连接开关 → 一键复制 → 文件位置，
+            // 按缩放后实际宽度从右往左摆，窗口缩小时不重叠不裁切、不跳。
+            int barRight = channelCard.Width - (int)Math.Round(14 * layoutSx);
+            int barGap = (int)Math.Round(14 * layoutSx);
+            int barY = (int)Math.Round(20 * layoutSy);
+            cfgPathBtn.Location = new Point(barRight - cfgPathBtn.Width, barY);
+            copyConnBtn.Location = new Point(cfgPathBtn.Left - barGap - copyConnBtn.Width, barY);
+            mqttToggle.Location = new Point(copyConnBtn.Left - barGap - mqttToggle.Width,
                 (int)Math.Round(23 * layoutSy));
-            mqttToggleLabel.Location = new Point(tagRight - mqttStateTag.Width - gap - mqttToggle.Width
-                - gap - (int)Math.Round(96 * layoutSx), (int)Math.Round(28 * layoutSy));
+            mqttStateTag.Location = new Point(mqttToggle.Left - barGap - mqttStateTag.Width,
+                (int)Math.Round(22 * layoutSy));
 
             // 用户主动操作后的连接结果：气泡提示一次（成功/失败），之后不再弹。
             if (pendingResult)

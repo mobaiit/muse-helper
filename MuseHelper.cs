@@ -501,6 +501,36 @@ partial class MuseHelper
             ok = ok && parsed.Topic == cfg.Topic && parsed.Key == cfg.Key &&
                  parsed.Broker == cfg.Broker && parsed.Port == cfg.Port &&
                  cryptoOk && tamperRejected;
+            // 一键复制连接信息：假数据验字段齐全、渠道对应、不带 Platform API 凭据
+            var copyCfg = new MqttConfig();
+            copyCfg.Channel = "public";
+            copyCfg.PublicBroker = "pub.example"; copyCfg.PublicPort = 1883;
+            copyCfg.PublicTls = false; copyCfg.PublicUsername = "pu";
+            copyCfg.PublicPassword = "pp"; copyCfg.Topic = "muse-helper/test";
+            copyCfg.Key = cfg.Key;
+            copyCfg.EmqxBroker = "emqx.example"; copyCfg.EmqxPort = 8883;
+            copyCfg.EmqxTls = true; copyCfg.EmqxUsername = "eu";
+            copyCfg.EmqxPassword = "ep"; copyCfg.EmqxApiKey = "api-key-x";
+            copyCfg.EmqxApiSecret = "api-secret-x";
+            string pubCopy = MqttConnectionInfoJson(copyCfg);
+            var pubParsed = ParseMqttConfig(pubCopy);
+            bool copyOk = pubParsed.Channel == "public" &&
+                pubParsed.Broker == "pub.example" && pubParsed.Port == 1883 &&
+                !pubParsed.Tls && pubParsed.Username == "pu" &&
+                pubParsed.Password == "pp" && pubParsed.Topic == copyCfg.Topic &&
+                pubParsed.Key == copyCfg.Key &&
+                pubCopy.IndexOf("api-key-x") < 0 && pubCopy.IndexOf("api-secret-x") < 0 &&
+                pubCopy.IndexOf("emqx.example") < 0 && pubCopy.IndexOf("\"ep\"") < 0;
+            copyCfg.Channel = "emqx";
+            string emqxCopy = MqttConnectionInfoJson(copyCfg);
+            var emqxParsed = ParseMqttConfig(emqxCopy);
+            copyOk = copyOk && emqxParsed.Channel == "emqx" &&
+                emqxParsed.Broker == "emqx.example" && emqxParsed.Port == 8883 &&
+                emqxParsed.Tls && emqxParsed.Username == "eu" &&
+                emqxParsed.Password == "ep" &&
+                emqxCopy.IndexOf("api-key-x") < 0 &&
+                emqxCopy.IndexOf("pub.example") < 0;
+            ok = ok && copyOk;
             // 文件通道签名：带签名通过，无签名/篡改/过期拒绝
             long now = 1700000000;
             string fbody = "#id f1\r\n#ts " + now + "\r\nstatus\r\n";
@@ -2473,6 +2503,43 @@ partial class MuseHelper
             "  \"emqxPlatform\": \"" + JsonEscape(c.EmqxPlatform) + "\",\r\n" +
             "  \"emqxRegion\": \"" + JsonEscape(c.EmqxRegion) + "\"\r\n" +
             "}\r\n";
+    }
+
+    // 一键复制连接信息：只导出当前生效渠道的连接字段（与 muse-helper-mqtt.json
+    // 兼容，智能体存成配置文件可直接用）；不带 EMQX Platform API Key/Secret，
+    // 也不带另一渠道的密码，避免把用不上的凭据一起发出去。
+    static string MqttConnectionInfoJson(MqttConfig c)
+    {
+        bool emqx = c.Channel == "emqx";
+        string broker = emqx ? c.EmqxBroker : c.PublicBroker;
+        int port = emqx ? c.EmqxPort : c.PublicPort;
+        bool tls = emqx ? c.EmqxTls : c.PublicTls;
+        string user = emqx ? c.EmqxUsername : c.PublicUsername;
+        string pass = emqx ? c.EmqxPassword : c.PublicPassword;
+        // 老配置渠道字段可能为空，回退到当前生效参数
+        if (string.IsNullOrEmpty(broker)) { broker = c.Broker; port = c.Port; tls = c.Tls; user = c.Username; pass = c.Password; }
+        string head = "{\r\n" +
+            "  \"enabled\": true,\r\n" +
+            "  \"broker\": \"" + JsonEscape(broker) + "\",\r\n" +
+            "  \"port\": " + port + ",\r\n" +
+            "  \"tls\": " + (tls ? "true" : "false") + ",\r\n" +
+            "  \"username\": \"" + JsonEscape(user) + "\",\r\n" +
+            "  \"password\": \"" + JsonEscape(pass) + "\",\r\n" +
+            "  \"topic\": \"" + JsonEscape(c.Topic) + "\",\r\n" +
+            "  \"key\": \"" + JsonEscape(c.Key) + "\",\r\n" +
+            "  \"channel\": \"" + (emqx ? "emqx" : "public") + "\",\r\n";
+        string tail = emqx
+            ? "  \"emqxBroker\": \"" + JsonEscape(broker) + "\",\r\n" +
+              "  \"emqxPort\": " + port + ",\r\n" +
+              "  \"emqxTls\": " + (tls ? "true" : "false") + ",\r\n" +
+              "  \"emqxUsername\": \"" + JsonEscape(user) + "\",\r\n" +
+              "  \"emqxPassword\": \"" + JsonEscape(pass) + "\"\r\n"
+            : "  \"publicBroker\": \"" + JsonEscape(broker) + "\",\r\n" +
+              "  \"publicPort\": " + port + ",\r\n" +
+              "  \"publicTls\": " + (tls ? "true" : "false") + ",\r\n" +
+              "  \"publicUsername\": \"" + JsonEscape(user) + "\",\r\n" +
+              "  \"publicPassword\": \"" + JsonEscape(pass) + "\"\r\n";
+        return head + tail + "}\r\n";
     }
 
     static string JsonGetString(string json, string name)
