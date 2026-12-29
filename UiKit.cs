@@ -285,6 +285,7 @@ internal class ModernButton : Control
     private bool hover;
     private bool pressed;
     public string Glyph = "";
+    public int GlyphGap = 8; // 图标与文字间距（px，设计坐标；顶部栏等紧贴场景设 2）
     public ButtonKind Kind = ButtonKind.Secondary;
     // 布局缩放倍率（applyLayout 更新）：图标字号跟着缩放，否则图标不缩小、
     // 把文字挤到按钮右缘外（关于页「访问」被裁）。
@@ -364,9 +365,9 @@ internal class ModernButton : Control
         if (Math.Abs(LayoutScale - 1.0) > 0.01)
             iconFont = new Font(UiTheme.Icon.FontFamily, (float)Math.Max(8.0, Math.Round(UiTheme.Icon.Size * LayoutScale)));
         Size gs = string.IsNullOrEmpty(Glyph) ? Size.Empty : TextRenderer.MeasureText(Glyph, iconFont, new Size(int.MaxValue, int.MaxValue), mf);
-        int gap = (gs.Width > 0 && ts.Width > 0) ? 8 : 0;
+        int gap = (gs.Width > 0 && ts.Width > 0) ? (int)Math.Round(GlyphGap * LayoutScale) : 0;
         int total = gs.Width + gap + ts.Width;
-        int x = Math.Max(14, (Width - total) / 2); // 图标字形左轴承可能为负，留足左边距防裁切
+        int x = (Width - total) / 2; // 左右内边距对称；写死最小左边距会把窄按钮文字顶出右缘裁切
         int cy = Height / 2;
         if (gs.Width > 0) TextRenderer.DrawText(g, Glyph, iconFont, new Point(x, cy - gs.Height / 2), glyphColor, mf);
         if (ts.Width > 0) TextRenderer.DrawText(g, Text, Font, new Point(x + gs.Width + gap, cy - ts.Height / 2), fore, mf);

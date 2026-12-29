@@ -554,8 +554,9 @@ partial class MuseHelper
         clearQueueBtn.Kind = ButtonKind.Ghost;
         clearQueueBtn.Text = "清理";
         clearQueueBtn.Glyph = "\uE74D";
-        clearQueueBtn.Location = new Point(135, 8);
-        clearQueueBtn.Size = new Size(72, 28);
+        clearQueueBtn.GlyphGap = 2;
+        clearQueueBtn.Location = new Point(239, 8);
+        clearQueueBtn.Size = new Size(66, 28);
         clearQueueBtn.Enabled = false;
         uiTips.SetToolTip(clearQueueBtn, "清理等待执行的指令（不影响正在执行的）");
         clearQueueBtn.Click += delegate
@@ -704,19 +705,21 @@ partial class MuseHelper
         channelCard.Size = new Size(innerW, 78);
         pageMqtt.Controls.Add(channelCard);
         // 通道卡顶部一栏从左到右：渠道切换（公共MQTT / EMQX Cloud）、
-        // 连接状态、连接开关、一键复制连接信息、文件位置。
+        // 连接状态、连接开关、复制链接、文件位置。
         // 右侧组整体右对齐（refresh 按缩放后宽度重摆），间距拉开不重叠。
         var publicBtn = new ModernButton();
         publicBtn.Text = "公共MQTT";
         publicBtn.Glyph = "\uE774";
+        publicBtn.GlyphGap = 2;
         publicBtn.Location = new Point(20, 20);
-        publicBtn.Size = new Size(140, 38);
+        publicBtn.Size = new Size(124, 38);
         channelCard.Controls.Add(publicBtn);
         var emqxBtn = new ModernButton();
         emqxBtn.Text = "EMQX Cloud";
         emqxBtn.Glyph = "\uE753";
-        emqxBtn.Location = new Point(172, 20);
-        emqxBtn.Size = new Size(164, 38);
+        emqxBtn.GlyphGap = 2;
+        emqxBtn.Location = new Point(156, 20);
+        emqxBtn.Size = new Size(140, 38);
         channelCard.Controls.Add(emqxBtn);
         // 连接状态 pill：如实显示已连接/未连接/重连中/已断开等
         var mqttStateTag = new TagLabel();
@@ -738,14 +741,15 @@ partial class MuseHelper
             if (refresh != null) refresh();
         };
         channelCard.Controls.Add(mqttToggle);
-        // 一键复制连接信息：复制已保存生效的配置（点击处理在下方表单建好后挂，
+        // 复制链接：复制已保存生效的配置（点击处理在下方表单建好后挂，
         // 要先核对界面有没有未保存改动），格式与配置文件一致，发给 AI 可自动连接。
         var copyConnBtn = new ModernButton();
         copyConnBtn.Kind = ButtonKind.Secondary;
         copyConnBtn.Glyph = "\uE8C8";
-        copyConnBtn.Text = "一键复制连接信息";
+        copyConnBtn.GlyphGap = 2;
+        copyConnBtn.Text = "复制链接";
         copyConnBtn.Location = new Point(648, 20);
-        copyConnBtn.Size = new Size(196, 38);
+        copyConnBtn.Size = new Size(110, 38);
         uiTips.SetToolTip(copyConnBtn,
             "复制已保存生效的连接信息（与配置文件格式一致），发给AI可自动连接。有未保存改动时请先保存再复制。");
         channelCard.Controls.Add(copyConnBtn);
@@ -753,9 +757,10 @@ partial class MuseHelper
         var cfgPathBtn = new ModernButton();
         cfgPathBtn.Kind = ButtonKind.Secondary;
         cfgPathBtn.Glyph = "\uE838";
+        cfgPathBtn.GlyphGap = 2;
         cfgPathBtn.Text = "文件位置";
         cfgPathBtn.Location = new Point(858, 20);
-        cfgPathBtn.Size = new Size(104, 38);
+        cfgPathBtn.Size = new Size(110, 38);
         uiTips.SetToolTip(cfgPathBtn, "点击打开配置文件所在文件夹");
         cfgPathBtn.Click += delegate
         {
@@ -1246,7 +1251,7 @@ partial class MuseHelper
         pubSaveBtn.Click += delegate { saveConfig(); };
         emqxSaveBtn.Click += delegate { saveConfig(); };
 
-        // 一键复制连接信息：只复制已保存生效的配置。界面上有未保存改动
+        // 复制链接：只复制已保存生效的配置。界面上有未保存改动
         // （含切了渠道还没保存）时先提示保存，避免把半成品发出去。
         // 复制内容只进本机剪贴板，绝不写日志。
         copyConnBtn.Click += delegate
@@ -2484,7 +2489,7 @@ partial class MuseHelper
             lastDescLabel.Text = LastCommandDesc.Length > 0 ? LastCommandDesc : "还没有执行过指令";
 
             mqttStateTag.Set(UiMqttText(MqttState), UiMqttBack(MqttState), UiMqttColor(MqttState));
-            // 顶部栏右侧组整体右对齐：连接状态 → 连接开关 → 一键复制 → 文件位置，
+            // 顶部栏右侧组整体右对齐：连接状态 → 连接开关 → 复制链接 → 文件位置，
             // 按缩放后实际宽度从右往左摆，窗口缩小时不重叠不裁切、不跳。
             int barRight = channelCard.Width - (int)Math.Round(14 * layoutSx);
             int barGap = (int)Math.Round(14 * layoutSx);
@@ -2608,7 +2613,7 @@ partial class MuseHelper
             mqttSubLabel.Width = Math.Max(60, w - 36);
             lastDescLabel.Width = Math.Max(60, metric3.Width - 36);
             // 清理按钮贴内存队列卡右上角，不挤压标题/数值文字
-            clearQueueBtn.Left = Math.Max(120, w - clearQueueBtn.Width - 14);
+            clearQueueBtn.Left = Math.Max(120, w - clearQueueBtn.Width - 12);
         };
         layoutMetrics();
         layoutMqtt();
