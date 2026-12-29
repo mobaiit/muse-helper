@@ -23,13 +23,13 @@ tools/muse_file.py --config <配置路径> --dir <目录> --batch-file batch.txt
 - 第一行 `#sig <base64 HMAC>`，之后是 `#id`、`#ts <unix 秒>`（必填，与小助手本机时间差超过 300 秒丢弃）和指令行
 - 签名密钥 = HMAC-SHA256(配置里的 `key` 解码后的字节, `"muse-helper-file-mac"`)，和 MQTT 同一套派生、标签不同
 - 被签内容 = `#sig` 行之后的全部内容规范化：逐行去掉首尾空白、去掉空行、用 `\n` 连接、UTF-8 编码，再做 HMAC-SHA256，结果 base64 写进 `#sig` 行
-- 暂停期间留队的批次如果超过 300 秒，恢复时也会因 `#ts` 过期被拒绝，重新发一批即可
+- 暂停期间留队的批次超过 300 秒会被过期丢弃并回执 `result=expired`，重新发一批即可
 
 都在当前用户的`%LOCALAPPDATA%\MuseHelper` 目录（`%LOCALAPPDATA%\MuseHelper`）：
 
 - `muse-helper-cmd.txt`：你写指令的地方，一行一条，一批写完一起执行
 - `muse-helper-queue\`：结构化队列，一批指令一个 `.cmd` 文件，文件名即执行顺序（建议 `<时间戳>-<id>.cmd`）。先写临时名再改名成 `.cmd` 放进来，避免小助手读到写一半的文件；执行完同名 `.done` 是这一批的回执，队列里的批次不会互相覆盖
-- `muse-helper-done.txt`：最近一批指令执行完后更新，第一行是完成时间，接着是 `id=`、`result=`（`ok`/`partial`/`fail`/`duplicate`/`rejected`）、`source=`，后面逐行是每条指令的 `OK`/`FAIL`、耗时和失败原因；先看这里确认每条真的执行了
+- `muse-helper-done.txt`：最近一批指令执行完后更新，第一行是完成时间，接着是 `id=`、`result=`（`ok`/`partial`/`fail`/`duplicate`/`rejected`/`empty`/`expired`/`queue-full`/`dropped`）、`source=`，后面逐行是每条指令的 `OK`/`FAIL`、耗时和失败原因；先看这里确认每条真的执行了
 - `muse-helper-log.txt`：操作日志，每批每条指令的成败都记在这里，排查问题先看它
 - `muse-helper-shot.jpg`：截图结果
 - `muse-helper-out.txt`：`ps` 命令输出和 `status` 状态（仅文件模式；MQTT 模式输出随回执 ---OUT--- 返回，截图随 ---SHOT-BASE64--- 返回）
@@ -43,7 +43,7 @@ tools/muse_file.py --config <配置路径> --dir <目录> --batch-file batch.txt
 - `#keep-focus`：本批就是要切窗口，执行完不恢复原来的焦点和鼠标位置（默认会恢复）
 - `#wait-user 0`：不等用户停手，立即执行输入类指令（默认会等用户停手 1.2 秒再点击打字，不抢键鼠；`ps`/`status`/`capture` 不等）
 
-用户可以在托盘右键暂停执行（双击托盘图标也可以），暂停期间批次留在队列里不执行，恢复后按原顺序跑；`status` 不受暂停影响，随时能查，输出里有 `paused=`、`state=`、`queue=`。
+用户可以在托盘右键暂停执行，暂停期间输入类批次留在队列里不执行，恢复后按原顺序跑；`status` 和只读批次（`capture`、`esp32 status`、`airplay status|diag`）不受暂停影响，随时能查。队列上限 64 批（status 16 批），超限回执 `result=queue-full`。`status` 输出里有 `paused=`、`state=`、`queue=`、`queue_head=`、`queue_wait_sec=`、`queue_blocked=`、`executor=`，队列堵住时能直接看出卡在哪。每条指令有截止时间（`ps` 用 `#timeout`，其余按类型给默认值），超时记 FAIL 并隔离，不无限挂住队列。
 
 ## 指令
 

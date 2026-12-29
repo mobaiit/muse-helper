@@ -2288,7 +2288,8 @@ partial class MuseHelper
                 cbTopmost.SelectedIndex = topCfg ? 1 : 0;
                 topmostSyncing = false;
             }
-            int queue = WorkMode == "mqtt" ? MqttQueueCount : PendingQueueFiles().Length;
+            RefreshQueueHealth();
+            int queue = QueueCount;
 
             // 工作模式卡与指标卡随模式变
             bool mqttMode = WorkMode == "mqtt";
@@ -2313,7 +2314,13 @@ partial class MuseHelper
             emqxPanel.Enabled = mqttMode;
 
             bool idle = CurrentState == "空闲";
-            if (Paused)
+            if (IsQueueStuck())
+            {
+                lblHeroTitle.Text = "队列堵住";
+                lblHeroTitle.ForeColor = UiTheme.Danger;
+                heroTag.Set("堵住 " + QueueWaitSec + "s", UiTheme.WarningSoft, UiTheme.Danger);
+            }
+            else if (Paused)
             {
                 lblHeroTitle.Text = "已暂停";
                 lblHeroTitle.ForeColor = UiTheme.Warning;
@@ -2336,7 +2343,9 @@ partial class MuseHelper
                 (int)Math.Round(18 * layoutSy));
             lblHeroSub.Text = WorkModeText() + (mqttMode
                 ? " · MQTT " + UiMqttText(MqttState) + "  ·  内存队列 " + queue + " 条"
-                : " · 队列文件 " + queue + " 条");
+                : " · 队列文件 " + queue + " 条") +
+                (QueueBlockedReason.Length > 0
+                    ? " · 队头 " + QueueHead + " 已等 " + QueueWaitSec + "s" : "");
             lblLast.Text = "上次指令：" + (LastCommandDesc.Length > 0 ? LastCommandTime + "  " + LastCommandDesc : "暂无");
 
             pauseBtn.Text = Paused ? "恢复执行" : "暂停执行";

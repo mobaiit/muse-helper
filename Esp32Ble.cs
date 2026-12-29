@@ -258,8 +258,8 @@ partial class MuseHelper
     }
 
     // 心跳保活线程：只在板子已连接、没有批次在执行、距上一条板子指令
-    // 满 20 秒时发一对净零位移。发之前先抢 BatchLock（抢不到就跳过本轮），
-    // 批次执行全程持有 BatchLock，所以心跳绝不会插进正常指令中间；
+    // 满 20 秒时发一对净零位移。发之前先抢输入执行锁 InputExecutionLock（抢不到就跳过本轮），
+    // 输入批次执行全程持有输入执行锁，所以心跳绝不会插进正常指令中间；
     // 抢到锁后复查连接与空闲状态，再发 move 1 0，隔 300ms 发 move -1 0，
     // 指针回原位。没连板子（纯投屏）时不发任何东西。
     static void StartEsp32Heartbeat()
@@ -278,7 +278,7 @@ partial class MuseHelper
                     long idleMs = unchecked(Environment.TickCount -
                         (int)System.Threading.Interlocked.Read(ref Esp32LastCmdTick));
                     if (idleMs < 20000) continue;
-                    if (!System.Threading.Monitor.TryEnter(BatchLock)) continue;
+                    if (!System.Threading.Monitor.TryEnter(InputExecutionLock)) continue;
                     try
                     {
                         if (BatchExecuting || !Esp32IsConnected()) continue;
@@ -286,7 +286,7 @@ partial class MuseHelper
                         Thread.Sleep(300);
                         Esp32Command("move -1 0");
                     }
-                    finally { System.Threading.Monitor.Exit(BatchLock); }
+                    finally { System.Threading.Monitor.Exit(InputExecutionLock); }
                 }
                 catch (Exception ex)
                 {

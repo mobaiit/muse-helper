@@ -59,8 +59,12 @@ partial class MuseHelper
     static string QueueDir { get { return Path.Combine(AppDir, "muse-helper-queue"); } }
     static string ProcessedFile { get { return Path.Combine(AppDir, "muse-helper-processed.txt"); } }
     static string MqttConfigFile { get { return Path.Combine(AppDir, "muse-helper-mqtt.json"); } }
-    static readonly object BatchLock = new object();
+    // 输入执行锁：只保护真正需要互斥的部分——输入类批次串行执行、
+    // ESP32 心跳净零位移不插进正常指令中间、模式切换等批次跑完。
+    // status/只读批次不拿这把锁，输出随任务对象走，不靠锁防串批。
+    static readonly object InputExecutionLock = new object();
     static HashSet<string> ProcessedIds = null;
+    static readonly object ProcessedLock = new object();
     static readonly object LogLock = new object();
 
     // 工作模式二选一（v1.3.7 重构）：mqtt / file，不再双通道兜底。
@@ -72,15 +76,16 @@ partial class MuseHelper
     // 手动断开后不自动重连，存 config 跨重启保持，点「连接 MQTT」才恢复。
     static volatile bool MqttManualOff = false;
     static volatile bool BatchExecuting = false;
-    static volatile int MqttQueueCount = 0;
-    // 队头状态（status 输出用）：暂停堵队时能直接看出卡的是哪一批，不用猜。
-    static volatile string MqttQueueHead = "-";
+    // 队列健康状态（status/界面用）：条数、队头、队头等待秒数、堵住原因。
+    // 堵住时如实显示，不再队列堆满还显示“运行正常”。
+    static volatile int QueueCount = 0;
+    static volatile string QueueHead = "-";
+    static volatile int QueueWaitSec = 0;
+    static volatile string QueueBlockedReason = "";
     static readonly AutoResetEvent ModeWake = new AutoResetEvent(false);
-    // 当前批次的输出（ps/status/esp32/airplay 结果与截图）：MQTT 模式只放内存
-    // 随回执发回，文件模式才落 out/shot 文件。BatchLock 保证同时只有一批。
-    [ThreadStatic] static string BatchSource;
-    static string LastOutText = null;
-    static string LastShotBase64 = null;
+    // 当前线程正在执行的任务：输出与截图写进任务对象，随回执发回，
+    // 不再用全局 LastOut/LastShot，status 与输入批次并行也不串输出。
+    [ThreadStatic] static BatchTask CurrentTask;
 
     static void InitWorkMode()
     {
@@ -141,7 +146,10 @@ partial class MuseHelper
                         }
                     }
                     while (BatchExecuting) Thread.Sleep(200);
-                    lock (BatchLock)
+                    // 模式切换：旧通道排队任务全部丢弃防重放（回执 dropped），
+                    // 执行器代次推进，旧任务即使被取到也不会执行。
+                    ClearSchedulerTasks("mode-switch");
+                    lock (InputExecutionLock)
                     {
                         WorkMode = target;
                         WriteConfigValue("workmode", target);
@@ -151,11 +159,13 @@ partial class MuseHelper
                             // 去重记录从文件补回（文件模式按原逻辑落盘）。
                             try { Directory.CreateDirectory(QueueDir); } catch { }
                             try { File.WriteAllText(CmdFile, ""); } catch { }
-                            if (ProcessedIds == null) ProcessedIds = LoadProcessedIds();
-                            else foreach (string id in LoadProcessedIds()) ProcessedIds.Add(id);
+                            lock (ProcessedLock)
+                            {
+                                if (ProcessedIds == null) ProcessedIds = LoadProcessedIds();
+                                else foreach (string id in LoadProcessedIds()) ProcessedIds.Add(id);
+                            }
                         }
                     }
-                    MqttQueueCount = 0;
                     Log("MODE switch to " + target);
                     RequestMqttRestart();  // mqtt: 立即连接；file: 立即断开且不再监听
                     ModeWake.Set();
@@ -241,8 +251,10 @@ partial class MuseHelper
 
     static void WriteOut(string text)
     {
-        LastOutText = text;
-        if (BatchSource == "mqtt") return;
+        BatchTask task = CurrentTask;
+        if (task == null) return;
+        task.OutText = text;
+        if (task.Source == "mqtt") return;
         try { AtomicWriteText(Path.Combine(AppDir, "muse-helper-out.txt"), text); } catch { }
     }
 
@@ -342,25 +354,6 @@ partial class MuseHelper
             if (t.StartsWith("#")) continue;
             commands.Add(t);
         }
-    }
-
-    // 排队批次有效期：与 #ts 防重放窗口同为 300 秒。发送方默认 120 秒就超时放弃，
-    // 暂停/堵队超过 300 秒再执行点击、输入类指令只会打在已经变了的界面上；
-    // 正常短暂停（几分钟内恢复）不受影响，超时批次丢弃并回执 expired，不静默执行。
-    const int QueueBatchTtlSeconds = 300;
-
-    // status-only 判定：暂停期间也放行（诊断通道不能被暂停的队头堵死）。
-    // 空批次不是 status-only，单独走丢弃回执，绝不留队重试。
-    static bool IsStatusOnlyBatch(List<string> commands)
-    {
-        if (commands == null || commands.Count == 0) return false;
-        foreach (string c in commands) if (c != "status") return false;
-        return true;
-    }
-
-    static bool IsQueueBatchExpired(DateTime enqueuedUtc, DateTime nowUtc)
-    {
-        return (nowUtc - enqueuedUtc).TotalSeconds > QueueBatchTtlSeconds;
     }
 
     static string ReceiptResult(int okCount, int failCount)
@@ -523,6 +516,54 @@ partial class MuseHelper
         catch { ok = false; }
         try
         {
+            // 调度核心：分类、暂停放行、过期、队列上限、指令截止时间
+            var nowUtc = DateTime.UtcNow;
+            Func<List<string>, BatchTask> mk = delegate(List<string> cs)
+            {
+                return new BatchTask
+                {
+                    Commands = cs,
+                    Kind = SchedulerCore.Classify(cs),
+                    EnqueuedUtc = nowUtc,
+                    ExpiresUtc = nowUtc.AddSeconds(SchedulerCore.QueueTtlSeconds)
+                };
+            };
+            var q = new List<BatchTask>
+            {
+                mk(new List<string> { "click 1 2" }),
+                mk(new List<string> { "capture" }),
+                mk(new List<string> { "click 3 4" })
+            };
+            List<int> expiredIdx;
+            bool schedOk =
+                SchedulerCore.Classify(new List<string>()) == BatchKind.Empty &&
+                SchedulerCore.Classify(new List<string> { "status" }) == BatchKind.StatusOnly &&
+                SchedulerCore.Classify(new List<string> { "capture", "esp32 status" }) == BatchKind.ReadOnly &&
+                SchedulerCore.Classify(new List<string> { "capture", "click 1 2" }) == BatchKind.Input &&
+                SchedulerCore.ChooseIndex(q, false, false, nowUtc, out expiredIdx) == 0 &&
+                SchedulerCore.ChooseIndex(q, true, false, nowUtc, out expiredIdx) == 1 &&
+                SchedulerCore.ChooseIndex(q, false, true, nowUtc, out expiredIdx) == 1 &&
+                SchedulerCore.CanEnqueue(SchedulerCore.MaxQueuedTasks - 1, BatchKind.Input) &&
+                !SchedulerCore.CanEnqueue(SchedulerCore.MaxQueuedTasks, BatchKind.Input) &&
+                !SchedulerCore.CanEnqueue(SchedulerCore.MaxStatusTasks, BatchKind.StatusOnly) &&
+                SchedulerCore.CommandTimeoutMs("ps x", 5000) == 5000 &&
+                SchedulerCore.CommandTimeoutMs("esp32 scan", 60000) == 20000 &&
+                SchedulerCore.CommandTimeoutMs("airplay install", 60000) == 600000;
+            q[0].ExpiresUtc = nowUtc.AddSeconds(-1);
+            int pickAfterExpire = SchedulerCore.ChooseIndex(q, true, false, nowUtc, out expiredIdx);
+            schedOk = schedOk && expiredIdx.Count == 1 && expiredIdx[0] == 0 && pickAfterExpire == 1;
+            // 输出随任务走：两个任务交替写输出互不覆盖
+            var t1 = mk(new List<string> { "status" });
+            var t2 = mk(new List<string> { "status" });
+            CurrentTask = t1; WriteOut("one");
+            CurrentTask = t2; WriteOut("two");
+            CurrentTask = null;
+            schedOk = schedOk && t1.OutText == "one" && t2.OutText == "two";
+            ok = ok && schedOk;
+        }
+        catch { ok = false; }
+        try
+        {
             AtomicWriteText(Path.Combine(AppDir, "muse-helper-selftest.txt"),
                 (ok ? "SELFTEST OK" : "SELFTEST FAIL") + " v" + Version + "\r\n");
         }
@@ -681,6 +722,7 @@ partial class MuseHelper
             CheckForUpdate(false);
             InitWorkMode();
             Log("MODE " + WorkMode);
+            StartScheduler();
             var t = new Thread(Loop);
             t.IsBackground = true;
             t.Start();
@@ -1168,14 +1210,16 @@ partial class MuseHelper
         return set;
     }
 
-    static void SaveProcessedId(string id, HashSet<string> set)
+    static void SaveProcessedId(string id, HashSet<string> set, string source)
     {
         try
         {
+          lock (ProcessedLock)
+          {
             set.Add(id);
             // MQTT 模式去重只放内存不落盘（重启清空，用户已接受）；
             // 文件模式按原逻辑写 processed 文件。
-            if (BatchSource == "mqtt")
+            if (source == "mqtt")
             {
                 if (set.Count > 500)
                 {
@@ -1187,6 +1231,7 @@ partial class MuseHelper
             var list = new List<string>(set);
             if (list.Count > 200) list.RemoveRange(0, list.Count - 200);
             File.WriteAllLines(ProcessedFile, list.ToArray());
+          }
         }
         catch { }
     }
@@ -1249,25 +1294,42 @@ partial class MuseHelper
         catch { return false; }
     }
 
-    // 每条指令执行前：暂停中就等恢复（status 除外，随时能查状态）；
-    // 输入类指令等用户停手 1.2 秒再动手，不跟主人抢键鼠。
-    static void WaitBeforeCommand(string t, bool waitUser)
+    // 每条指令执行前：输入类批次中途被暂停就等恢复（status/只读不进这里的等待）；
+    // 等待有界：批次过期就放弃剩余指令回执，不无限挂住执行器。
+    // 输入类指令等用户停手 1.2 秒再动手，不跟主人抢键鼠；等用户最多 120 秒，
+    // 超时该条指令失败、本批后续输入指令直接失败，不再每条干等。
+    static void WaitBeforeCommand(BatchTask task, string t)
     {
-        if (t == "status") return;
+        if (task.Kind != BatchKind.Input) return;
         while (Paused)
         {
             SetState("已暂停");
+            ExecutorHeartbeatTicks = DateTime.UtcNow.Ticks;
+            if (DateTime.UtcNow > task.ExpiresUtc)
+                throw new Exception("批次在暂停等待中过期，剩余指令未执行");
             Thread.Sleep(300);
         }
-        if (waitUser && IsInputCommand(t))
+        if (task.WaitUser && IsInputCommand(t))
         {
+            if (task.UserWaitTimedOut)
+                throw new Exception("等待用户停手已超时，本批输入指令跳过");
+            var waitStart = DateTime.UtcNow;
             while (UserActiveRecently())
             {
                 SetState("等待用户停手");
+                ExecutorHeartbeatTicks = DateTime.UtcNow.Ticks;
+                if ((DateTime.UtcNow - waitStart).TotalSeconds > 120)
+                {
+                    task.UserWaitTimedOut = true;
+                    throw new Exception("等待用户停手超过 120 秒，指令跳过");
+                }
                 Thread.Sleep(250);
                 while (Paused)
                 {
                     SetState("已暂停");
+                    ExecutorHeartbeatTicks = DateTime.UtcNow.Ticks;
+                    if (DateTime.UtcNow > task.ExpiresUtc)
+                        throw new Exception("批次在暂停等待中过期，剩余指令未执行");
                     Thread.Sleep(300);
                 }
             }
@@ -1392,8 +1454,11 @@ partial class MuseHelper
                     "\r\nautostart=" + AutostartCache + "\r\nautoupdate=" + AutoUpdateEnabled() +
                     "\r\nscreen=" + b.Width + "x" + b.Height +
                     "\r\npaused=" + Paused + "\r\nstate=" + CurrentState + "\r\nmqtt=" + MqttState +
-                    "\r\nqueue=" + (WorkMode == "mqtt" ? MqttQueueCount : PendingQueueFiles().Length) +
-                    "\r\nqueue_head=" + (WorkMode == "mqtt" ? MqttQueueHead : "-") +
+                    "\r\nqueue=" + QueueCount +
+                    "\r\nqueue_head=" + QueueHead +
+                    "\r\nqueue_wait_sec=" + QueueWaitSec +
+                    "\r\nqueue_blocked=" + (QueueBlockedReason.Length > 0 ? QueueBlockedReason : "-") +
+                    "\r\nexecutor=" + ExecutorStateText() +
                     "\r\nesp32=" + Esp32StatusLine() +
                     "\r\nairplay=" + AirPlayStatusLine() +
                     "\r\ndir=" + AppDir + "\r\n");
@@ -1424,7 +1489,7 @@ partial class MuseHelper
                 catch { }
             });
             th.SetApartmentState(ApartmentState.STA);
-            th.Start(); th.Join();
+            th.Start(); if (!th.Join(5000)) throw new Exception("写入剪贴板超时");
             if (!clipboardSet) throw new Exception("无法写入剪贴板");
             Thread.Sleep(200);
             try
@@ -1447,7 +1512,7 @@ partial class MuseHelper
                     catch { }
                 });
                 restore.SetApartmentState(ApartmentState.STA);
-                restore.Start(); restore.Join();
+                restore.Start(); restore.Join(3000);
             }
         }
         else if (p[0] == "key" && p.Length >= 2)
@@ -1518,13 +1583,13 @@ partial class MuseHelper
                     if (enc == null) throw new Exception("系统没有可用的 JPEG 编码器");
                     var par = new EncoderParameters(1);
                     par.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 80L);
-                    if (BatchSource == "mqtt")
+                    if (CurrentTask != null && CurrentTask.Source == "mqtt")
                     {
-                        // MQTT 模式截图只进内存随回执发回，不写 shot 文件
+                        // MQTT 模式截图只进内存随本批回执发回，不写 shot 文件
                         using (var ms = new MemoryStream())
                         {
                             small.Save(ms, enc, par);
-                            LastShotBase64 = Convert.ToBase64String(ms.ToArray());
+                            CurrentTask.ShotBase64 = Convert.ToBase64String(ms.ToArray());
                         }
                     }
                     else
@@ -1544,95 +1609,541 @@ partial class MuseHelper
         }
     }
 
-    // 执行一批指令，返回回执文本。暂停中且批次里有 status 以外的指令时返回 null，
-    // 调用方保留原文件不消费，等恢复后按原顺序执行。
-    static string ExecuteBatch(string raw, string source, HashSet<string> processedIds)
-    {
-        lock (BatchLock) { return ExecuteBatchInner(raw, source, processedIds); }
-    }
+    // ---------- 任务调度与执行 ----------
+    // 结构：通道（MQTT 读线程/文件扫描）只负责验签、建任务、入队；
+    // 调度器集中管规则（暂停放行只读、过期丢弃、队列上限、重复拦截）；
+    // 执行器独立线程消费普通队列，status 走独立只读线程不进普通队列；
+    // 连接线程只管连接/心跳/重连，不再兼任执行。输出随任务对象走。
+    static readonly object SchedulerLock = new object();
+    static readonly List<BatchTask> TaskQueue = new List<BatchTask>();
+    static readonly List<BatchTask> StatusQueue = new List<BatchTask>();
+    static readonly HashSet<string> QueuedIds = new HashSet<string>();
+    static readonly AutoResetEvent SchedulerWake = new AutoResetEvent(false);
+    static readonly AutoResetEvent StatusWake = new AutoResetEvent(false);
+    static int SchedulerEpoch = 1;        // 模式切换推进：旧代次任务不执行
+    static int MqttConnectionSeq = 0;     // MQTT 连接代次：旧连接任务不执行
+    static long ExecutorHeartbeatTicks = DateTime.UtcNow.Ticks;
+    static BatchTask ExecutorCurrentTask = null;
+    static volatile string ExecutorCurrentCommand = "";
+    static long ExecutorCommandStartedTicks = 0;
+    static Thread InputZombieThread = null;   // 超时隔离中的指令线程（无法真正取消）
+    static string InputZombieDesc = "";
+    static bool SchedulerStarted = false;
 
-    static string ExecuteBatchInner(string raw, string source, HashSet<string> processedIds)
+    static BatchTask CreateTask(string raw, string source, long tsUnix, int connectionId,
+        Action<BatchTask> reply)
     {
-        BatchSource = source;
-        LastOutText = null;
-        LastShotBase64 = null;
-        BatchExecuting = true;
-        try { return ExecuteBatchBody(raw, source, processedIds); }
-        finally { BatchExecuting = false; BatchSource = null; }
-    }
-
-    static string ExecuteBatchBody(string raw, string source, HashSet<string> processedIds)
-    {
-        var lines = new List<string>(raw.Split(new char[] { '\r', '\n' }));
+        var lines = new List<string>((raw ?? "").Split(new char[] { '\r', '\n' }));
         string id; int timeoutMs; bool keepFocus; bool waitUser; List<string> commands;
         ParseBatchHeader(lines, out id, out timeoutMs, out keepFocus, out waitUser, out commands);
-        bool statusOnly = IsStatusOnlyBatch(commands);
-        string receiptHead = DateTime.Now.ToString("o") + "\r\nid=" + (id == null ? "-" : id) + "\r\n";
-        if (id != null && processedIds.Contains(id))
+        DateTime now = DateTime.UtcNow;
+        DateTime expires = now.AddSeconds(SchedulerCore.QueueTtlSeconds);
+        if (tsUnix > 0)
         {
-            Log("BATCH duplicate id=" + id + " source=" + source);
-            return receiptHead + "result=duplicate\r\nsource=" + source +
-                   "\r\nDUPLICATE id=" + id + " 已执行过，跳过\r\n";
+            DateTime tsExpires = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+                .AddSeconds(tsUnix + SchedulerCore.QueueTtlSeconds);
+            if (tsExpires < expires) expires = tsExpires;
         }
-        if (commands.Count == 0)
+        return new BatchTask
         {
-            // 空批次/只有批次头：直接丢弃并回执。以前返回 null 被当成暂停无限重试，
-            // 一个空批次就能永久堵死整个队列，后面的 status 也查不了。
-            Log("BATCH empty dropped source=" + source + (id == null ? "" : " id=" + id));
-            if (id != null) SaveProcessedId(id, processedIds);
-            return receiptHead + "result=empty\r\nsource=" + source +
-                   "\r\nEMPTY 批次里没有有效指令，已丢弃\r\n";
-        }
-        if (Paused && !statusOnly) return null;
+            Id = id,
+            Source = source,
+            Raw = raw,
+            Commands = commands,
+            TimeoutMs = timeoutMs,
+            KeepFocus = keepFocus,
+            WaitUser = waitUser,
+            Kind = SchedulerCore.Classify(commands),
+            EnqueuedUtc = now,
+            ExpiresUtc = expires,
+            ConnectionId = connectionId,
+            Epoch = SchedulerEpoch,
+            Reply = reply
+        };
+    }
 
-        IntPtr fgBefore = GetForegroundWindow();
-        POINT cursorBefore;
-        GetCursorPos(out cursorBefore);
-        var results = new List<string>();
-        int okCount = 0, failCount = 0;
-        Log("BATCH start source=" + source + (id == null ? "" : " id=" + id));
-        foreach (string t in commands)
+    static string TaskReceiptHead(BatchTask task)
+    {
+        return DateTime.Now.ToString("o") + "\r\nid=" + (task.Id ?? "-") + "\r\n";
+    }
+
+    static void FinishDroppedTask(BatchTask task, string result, string detail, bool markProcessed)
+    {
+        task.DropResult = result;
+        task.Receipt = TaskReceiptHead(task) + "result=" + result + "\r\nsource=" + task.Source +
+                       "\r\n" + detail + "\r\n";
+        Log("BATCH " + result + " source=" + task.Source +
+            (task.Id == null ? "" : " id=" + task.Id) + " " + detail);
+        if (markProcessed && task.Id != null && ProcessedIds != null)
+            SaveProcessedId(task.Id, ProcessedIds, task.Source);
+        lock (SchedulerLock)
         {
-            WaitBeforeCommand(t, waitUser);
-            var sw = Stopwatch.StartNew();
-            try
-            {
-                ExecuteOne(t, timeoutMs);
-                sw.Stop();
-                okCount++;
-                string okLine = "OK " + DescribeForLog(t) + " (" + sw.ElapsedMilliseconds + "ms)";
-                results.Add(okLine);
-                Log(okLine);
-            }
-            catch (Exception ex)
-            {
-                sw.Stop();
-                failCount++;
-                string failLine = "FAIL " + DescribeForLog(t) + " (" + sw.ElapsedMilliseconds + "ms): " + ex.Message;
-                results.Add(failLine);
-                Log(failLine);
-                // 一条失败不拖垮整批：记下来，继续执行后面的
-            }
-            LastCommandDesc = DescribeForLog(t);
-            LastCommandTime = DateTime.Now.ToString("HH:mm:ss");
+            if (task.Queued && task.Id != null) QueuedIds.Remove(task.Id);
+            task.Queued = false;
         }
-        if (id != null) SaveProcessedId(id, processedIds);
-        Log("BATCH done");
-        if (!keepFocus && !UserTouchedAfterHelper())
+        ReplyTask(task);
+    }
+
+    static void ReplyTask(BatchTask task)
+    {
+        try { if (task.Reply != null) task.Reply(task); }
+        catch (Exception ex) { Log("BATCH reply failed source=" + task.Source + ": " + ex.Message); }
+    }
+
+    // 入队：空/重复/过期/超限立即丢弃并回执（不留队、不无声堆积），
+    // 其余进调度队列。status-only 进独立只读队列，不堵普通队列。
+    static void EnqueueTask(BatchTask task)
+    {
+        if (ProcessedIds == null) ProcessedIds = new HashSet<string>();
+        string drop = null, detail = null;
+        bool mark = false;
+        lock (SchedulerLock)
         {
+            bool duplicate = task.Id != null &&
+                (QueuedIds.Contains(task.Id) || ProcessedContains(task.Id));
+            if (task.Kind == BatchKind.Empty)
+            { drop = "empty"; detail = "EMPTY 批次里没有有效指令，已丢弃"; mark = true; }
+            else if (duplicate)
+            { drop = "duplicate"; detail = "DUPLICATE id=" + task.Id + " 已执行过，跳过"; }
+            else if (SchedulerCore.IsExpired(task, DateTime.UtcNow))
+            { drop = "expired"; detail = "EXPIRED 批次已超过有效期，未执行"; }
+            else if (!SchedulerCore.CanEnqueue(
+                         task.Kind == BatchKind.StatusOnly ? StatusQueue.Count : TaskQueue.Count,
+                         task.Kind))
+            {
+                drop = "queue-full";
+                detail = "QUEUE-FULL 队列已满（上限 " +
+                    (task.Kind == BatchKind.StatusOnly
+                        ? SchedulerCore.MaxStatusTasks : SchedulerCore.MaxQueuedTasks) +
+                    "），批次未执行，可稍后重试";
+            }
+            else
+            {
+                task.Queued = true;
+                if (task.Id != null) QueuedIds.Add(task.Id);
+                if (task.Kind == BatchKind.StatusOnly) StatusQueue.Add(task);
+                else TaskQueue.Add(task);
+            }
+        }
+        RefreshQueueHealth();
+        if (drop != null) { FinishDroppedTask(task, drop, detail, mark); return; }
+        if (task.Kind == BatchKind.StatusOnly) StatusWake.Set();
+        else SchedulerWake.Set();
+    }
+
+    static bool ProcessedContains(string id)
+    {
+        lock (ProcessedLock)
+            return ProcessedIds != null && ProcessedIds.Contains(id);
+    }
+
+    static bool InputBlockedByZombie()
+    {
+        return InputZombieThread != null && InputZombieThread.IsAlive;
+    }
+
+    // 刷新队列健康状态（条数/队头/等待/堵住原因），status 与界面共用。
+    static void RefreshQueueHealth()
+    {
+        lock (SchedulerLock)
+        {
+            QueueCount = TaskQueue.Count + StatusQueue.Count;
+            if (TaskQueue.Count == 0)
+            {
+                QueueHead = StatusQueue.Count > 0
+                    ? "status:id=" + (StatusQueue[0].Id ?? "-") : "-";
+                QueueWaitSec = StatusQueue.Count > 0
+                    ? (int)(DateTime.UtcNow - StatusQueue[0].EnqueuedUtc).TotalSeconds : 0;
+                QueueBlockedReason = "";
+                return;
+            }
+            BatchTask head = TaskQueue[0];
+            int wait = (int)(DateTime.UtcNow - head.EnqueuedUtc).TotalSeconds;
+            QueueWaitSec = wait;
+            string reason = "";
+            if (InputBlockedByZombie()) reason = "stuck:" + InputZombieDesc;
+            else if (Paused && head.Kind == BatchKind.Input) reason = "paused";
+            else if (ExecutorCurrentTask != null && wait > 60) reason = "executing";
+            QueueHead = (reason.Length > 0 ? reason + ":" : "") + "id=" + (head.Id ?? "-");
+            QueueBlockedReason = reason;
+        }
+    }
+
+    static string ExecutorStateText()
+    {
+        BatchTask cur = ExecutorCurrentTask;
+        if (InputBlockedByZombie())
+            return "stuck:" + InputZombieDesc;
+        if (cur == null) return "idle";
+        int sec = ExecutorCommandStartedTicks == 0 ? 0
+            : (int)((DateTime.UtcNow.Ticks - ExecutorCommandStartedTicks) / TimeSpan.TicksPerSecond);
+        return "running:" + ExecutorCurrentCommand + ":" + sec + "s";
+    }
+
+    static bool IsQueueStuck()
+    {
+        RefreshQueueHealth();
+        return QueueBlockedReason.StartsWith("stuck") ||
+               (QueueCount > 0 && QueueWaitSec > 60 && QueueBlockedReason != "paused");
+    }
+
+    // 模式切换/连接断开时清掉排队任务：旧队列丢弃防重放（原语义保持），
+    // 每条都回执 dropped，不无声消失。正在执行的任务跑完为止。
+    static void ClearSchedulerTasks(string reason)
+    {
+        var dropped = new List<BatchTask>();
+        lock (SchedulerLock)
+        {
+            SchedulerEpoch++;
+            dropped.AddRange(TaskQueue);
+            dropped.AddRange(StatusQueue);
+            TaskQueue.Clear();
+            StatusQueue.Clear();
+        }
+        RefreshQueueHealth();
+        foreach (BatchTask t in dropped)
+            FinishDroppedTask(t, "dropped", "DROPPED " + reason + "，排队批次未执行", false);
+        SchedulerWake.Set();
+        StatusWake.Set();
+    }
+
+    static void ClearMqttTasks(int connectionId, string reason)
+    {
+        var dropped = new List<BatchTask>();
+        lock (SchedulerLock)
+        {
+            for (int i = TaskQueue.Count - 1; i >= 0; i--)
+                if (TaskQueue[i].Source == "mqtt" && TaskQueue[i].ConnectionId == connectionId)
+                { dropped.Add(TaskQueue[i]); TaskQueue.RemoveAt(i); }
+            for (int i = StatusQueue.Count - 1; i >= 0; i--)
+                if (StatusQueue[i].Source == "mqtt" && StatusQueue[i].ConnectionId == connectionId)
+                { dropped.Add(StatusQueue[i]); StatusQueue.RemoveAt(i); }
+            foreach (BatchTask t in dropped)
+            {
+                if (t.Id != null) QueuedIds.Remove(t.Id);
+                t.Queued = false;
+            }
+        }
+        RefreshQueueHealth();
+        foreach (BatchTask t in dropped)
+            Log("BATCH dropped source=mqtt id=" + (t.Id ?? "-") + " " + reason);
+        SchedulerWake.Set();
+        StatusWake.Set();
+    }
+
+    static void StartScheduler()
+    {
+        if (SchedulerStarted) return;
+        SchedulerStarted = true;
+        var exec = new Thread(ExecutorLoop);
+        exec.IsBackground = true;
+        exec.Start();
+        var status = new Thread(StatusLoop);
+        status.IsBackground = true;
+        status.Start();
+        var watchdog = new Thread(WatchdogLoop);
+        watchdog.IsBackground = true;
+        watchdog.Start();
+    }
+
+    // 看门狗：队列堵住超过阈值记一次日志（不刷屏），界面/status 读健康状态如实显示。
+    static void WatchdogLoop()
+    {
+        string lastLogged = "";
+        while (true)
+        {
+            Thread.Sleep(5000);
             try
             {
-                if (fgBefore != IntPtr.Zero && IsWindow(fgBefore) && GetForegroundWindow() != fgBefore)
-                    SetForegroundWindow(fgBefore);
-                SetCursorPos(cursorBefore.X, cursorBefore.Y);
-                MarkHelperInput();
+                RefreshQueueHealth();
+                string key = "";
+                if (InputBlockedByZombie())
+                    key = "stuck:" + InputZombieDesc;
+                else if (QueueCount > 0 && QueueWaitSec > 60 && QueueBlockedReason != "paused")
+                    key = "waiting:" + QueueHead;
+                else if (ExecutorCurrentTask != null &&
+                         (DateTime.UtcNow.Ticks - ExecutorHeartbeatTicks) / (double)TimeSpan.TicksPerSecond > 30)
+                    key = "executor-heartbeat-stale";
+                if (key.Length > 0 && key != lastLogged)
+                {
+                    lastLogged = key;
+                    Log("QUEUE watchdog: " + key + " queue=" + QueueCount +
+                        " head=" + QueueHead + " wait=" + QueueWaitSec + "s executor=" +
+                        ExecutorStateText());
+                }
+                if (key.Length == 0) lastLogged = "";
             }
             catch { }
         }
-        SetState(Paused ? "已暂停" : "空闲");
-        // done 文件第一行仍是时间戳（兼容旧读法），后面是 id/result/source 和每条指令的结果
-        return receiptHead + "result=" + ReceiptResult(okCount, failCount) +
-               "\r\nsource=" + source + "\r\n" + string.Join("\r\n", results.ToArray()) + "\r\n";
+    }
+
+    static void StatusLoop()
+    {
+        while (true)
+        {
+            BatchTask task = null;
+            lock (SchedulerLock)
+            {
+                if (StatusQueue.Count > 0)
+                {
+                    task = StatusQueue[0];
+                    StatusQueue.RemoveAt(0);
+                }
+            }
+            RefreshQueueHealth();
+            if (task == null) { StatusWake.WaitOne(500); continue; }
+            if (SchedulerCore.IsExpired(task, DateTime.UtcNow))
+            {
+                FinishDroppedTask(task, "expired", "EXPIRED 排队超过有效期，未执行", false);
+                continue;
+            }
+            ExecuteAndReply(task);
+        }
+    }
+
+    static void ExecutorLoop()
+    {
+        string pauseLoggedHeadId = null;
+        while (true)
+        {
+            ExecutorHeartbeatTicks = DateTime.UtcNow.Ticks;
+            BatchTask pick = null;
+            var expired = new List<BatchTask>();
+            lock (SchedulerLock)
+            {
+                List<int> expiredIdx;
+                int idx = SchedulerCore.ChooseIndex(TaskQueue, Paused,
+                    InputBlockedByZombie(), DateTime.UtcNow, out expiredIdx);
+                // 先摘过期（下标从大到小删），再取选中的
+                BatchTask chosen = idx >= 0 ? TaskQueue[idx] : null;
+                expiredIdx.Sort();
+                for (int i = expiredIdx.Count - 1; i >= 0; i--)
+                {
+                    expired.Add(TaskQueue[expiredIdx[i]]);
+                    TaskQueue.RemoveAt(expiredIdx[i]);
+                }
+                if (chosen != null)
+                {
+                    TaskQueue.Remove(chosen);
+                    pick = chosen;
+                }
+            }
+            RefreshQueueHealth();
+            foreach (BatchTask t in expired)
+            {
+                int age = (int)(DateTime.UtcNow - t.EnqueuedUtc).TotalSeconds;
+                FinishDroppedTask(t, "expired",
+                    "EXPIRED 排队 " + age + " 秒超过 " + SchedulerCore.QueueTtlSeconds +
+                    " 秒有效期，批次未执行", false);
+            }
+            if (pick == null)
+            {
+                if (Paused && QueueCount > 0 && QueueHead != pauseLoggedHeadId)
+                {
+                    pauseLoggedHeadId = QueueHead;
+                    Log("QUEUE paused: head " + QueueHead + " waiting, queue=" + QueueCount +
+                        " (status/readonly still run; queued batches expire after " +
+                        SchedulerCore.QueueTtlSeconds + "s)");
+                }
+                if (!Paused) pauseLoggedHeadId = null;
+                SchedulerWake.WaitOne(500);
+                continue;
+            }
+            pauseLoggedHeadId = null;
+            ExecuteAndReply(pick);
+        }
+    }
+
+    static void ExecuteAndReply(BatchTask task)
+    {
+        try { ExecuteTask(task); }
+        catch (Exception ex)
+        {
+            Log("BATCH error source=" + task.Source + " id=" + (task.Id ?? "-") + ": " + ex.Message);
+            if (task.Receipt == null)
+                task.Receipt = TaskReceiptHead(task) + "result=fail\r\nsource=" + task.Source +
+                               "\r\nFAIL " + ex.Message + "\r\n";
+        }
+        lock (SchedulerLock)
+        {
+            if (task.Queued && task.Id != null) QueuedIds.Remove(task.Id);
+            task.Queued = false;
+        }
+        RefreshQueueHealth();
+        ReplyTask(task);
+    }
+
+    // 执行一个任务并填回执。输入类拿输入执行锁串行；只读/status 不拿锁，
+    // 输出随任务走所以并行不串。暂停门禁在调度器，这里只处理中途暂停。
+    static void ExecuteTask(BatchTask task)
+    {
+        if (task.Epoch != SchedulerEpoch ||
+            (task.Source == "mqtt" && task.ConnectionId != MqttConnectionSeq))
+        {
+            task.DropResult = "dropped";
+            task.Receipt = TaskReceiptHead(task) + "result=dropped\r\nsource=" + task.Source +
+                           "\r\nDROPPED 通道已切换/重连，旧批次未执行\r\n";
+            Log("BATCH dropped stale source=" + task.Source + " id=" + (task.Id ?? "-"));
+            return;
+        }
+        if (task.Kind == BatchKind.Input)
+        {
+            lock (InputExecutionLock) ExecuteTaskBody(task);
+        }
+        else ExecuteTaskBody(task);
+    }
+
+    static void ExecuteTaskBody(BatchTask task)
+    {
+        CurrentTask = task;
+        bool isExecutorTask = task.Kind != BatchKind.StatusOnly;
+        if (isExecutorTask)
+        {
+            ExecutorCurrentTask = task;
+            BatchExecuting = true;
+        }
+        try
+        {
+            if (task.Id != null && ProcessedContains(task.Id))
+            {
+                task.DropResult = "duplicate";
+                task.Receipt = TaskReceiptHead(task) + "result=duplicate\r\nsource=" + task.Source +
+                               "\r\nDUPLICATE id=" + task.Id + " 已执行过，跳过\r\n";
+                Log("BATCH duplicate id=" + task.Id + " source=" + task.Source);
+                return;
+            }
+            IntPtr fgBefore = GetForegroundWindow();
+            POINT cursorBefore;
+            GetCursorPos(out cursorBefore);
+            var results = new List<string>();
+            int okCount = 0, failCount = 0;
+            Log("BATCH start source=" + task.Source + (task.Id == null ? "" : " id=" + task.Id) +
+                " kind=" + task.Kind);
+            foreach (string t in task.Commands)
+            {
+                var sw = Stopwatch.StartNew();
+                try
+                {
+                    WaitBeforeCommand(task, t);
+                    ExecuteCommandWithDeadline(task, t);
+                    sw.Stop();
+                    okCount++;
+                    string okLine = "OK " + DescribeForLog(t) + " (" + sw.ElapsedMilliseconds + "ms)";
+                    results.Add(okLine);
+                    Log(okLine);
+                }
+                catch (Exception ex)
+                {
+                    sw.Stop();
+                    failCount++;
+                    string failLine = "FAIL " + DescribeForLog(t) + " (" + sw.ElapsedMilliseconds + "ms): " + ex.Message;
+                    results.Add(failLine);
+                    Log(failLine);
+                    // 一条失败不拖垮整批：记下来，继续执行后面的
+                    // （超时隔离的输入指令除外：后续输入指令由调度器等僵尸结束，
+                    //   本批剩余输入指令直接失败，不和僵尸交错动手）
+                    if (InputBlockedByZombie() && task.Kind == BatchKind.Input &&
+                        SchedulerCore.Classify(new List<string> { t }) == BatchKind.Input)
+                    {
+                        // 标记后 WaitBeforeCommand 前先拦截剩余输入指令
+                        task.UserWaitTimedOut = true;
+                    }
+                }
+                LastCommandDesc = DescribeForLog(t);
+                LastCommandTime = DateTime.Now.ToString("HH:mm:ss");
+                ExecutorHeartbeatTicks = DateTime.UtcNow.Ticks;
+            }
+            if (task.Id != null && ProcessedIds != null)
+                SaveProcessedId(task.Id, ProcessedIds, task.Source);
+            Log("BATCH done");
+            if (!task.KeepFocus && task.Kind == BatchKind.Input && !UserTouchedAfterHelper())
+            {
+                try
+                {
+                    if (fgBefore != IntPtr.Zero && IsWindow(fgBefore) && GetForegroundWindow() != fgBefore)
+                        SetForegroundWindow(fgBefore);
+                    SetCursorPos(cursorBefore.X, cursorBefore.Y);
+                    MarkHelperInput();
+                }
+                catch { }
+            }
+            if (isExecutorTask) SetState(Paused ? "已暂停" : "空闲");
+            task.Receipt = TaskReceiptHead(task) +
+                "result=" + ReceiptResult(okCount, failCount) +
+                "\r\nsource=" + task.Source + "\r\n" + string.Join("\r\n", results.ToArray()) + "\r\n";
+        }
+        finally
+        {
+            if (isExecutorTask)
+            {
+                ExecutorCurrentTask = null;
+                ExecutorCurrentCommand = "";
+                ExecutorCommandStartedTicks = 0;
+                BatchExecuting = false;
+            }
+            CurrentTask = null;
+            ExecutorHeartbeatTicks = DateTime.UtcNow.Ticks;
+        }
+    }
+
+    // 指令统一截止时间：每条指令在工作线程跑，执行器等到截止时间。
+    // ps 内部会杀子进程、esp32/airplay 内部有界，正常不会走到隔离；
+    // 真挂住的阻塞调用无法真正取消——超时后回执 FAIL 并隔离：该线程
+    // 继续跑完为止，期间调度器不再放行输入批次（只读/status 照常），
+    // 绝不让后续点击和僵尸指令交错。僵尸结束后自动恢复。
+    static void ExecuteCommandWithDeadline(BatchTask task, string t)
+    {
+        if (task.Kind == BatchKind.Input && InputBlockedByZombie() &&
+            !SchedulerCore.IsReadOnlyCommand(t))
+            throw new Exception("上一条输入指令超时隔离中（" + InputZombieDesc + "），本条跳过");
+        int deadlineMs = SchedulerCore.CommandTimeoutMs(t, task.TimeoutMs);
+        if (task.Kind != BatchKind.StatusOnly)
+        {
+            ExecutorCurrentCommand = DescribeForLog(t);
+            ExecutorCommandStartedTicks = DateTime.UtcNow.Ticks;
+        }
+        Exception error = null;
+        var worker = new Thread(new ThreadStart(delegate
+        {
+            CurrentTask = task;
+            try { ExecuteOne(t, task.TimeoutMs); }
+            catch (Exception ex) { error = ex; }
+            finally { CurrentTask = null; }
+        }));
+        worker.IsBackground = true;
+        worker.Start();
+        var deadline = DateTime.UtcNow.AddMilliseconds(deadlineMs);
+        while (!worker.Join(500))
+        {
+            if (task.Kind != BatchKind.StatusOnly)
+                ExecutorHeartbeatTicks = DateTime.UtcNow.Ticks;
+            if (DateTime.UtcNow >= deadline)
+            {
+                if (task.Kind == BatchKind.Input)
+                {
+                    InputZombieThread = worker;
+                    InputZombieDesc = DescribeForLog(t);
+                }
+                Log("COMMAND timeout isolated: " + DescribeForLog(t) + " deadline=" +
+                    deadlineMs + "ms source=" + task.Source);
+                throw new Exception("指令超时 " + deadlineMs + "ms，已隔离等待其结束：" +
+                                    DescribeForLog(t));
+            }
+        }
+        if (task.Kind != BatchKind.StatusOnly)
+            ExecutorHeartbeatTicks = DateTime.UtcNow.Ticks;
+        if (error != null) throw error;
+    }
+
+    static long ParseTsUnix(string raw)
+    {
+        long ts = 0;
+        foreach (string line in (raw ?? "").Split(new char[] { '\r', '\n' }))
+        {
+            string t = line.Trim();
+            if (t.StartsWith("#ts ")) long.TryParse(t.Substring(4).Trim(), out ts);
+        }
+        return ts;
     }
 
     // 文件模式循环：MQTT 模式下完全不监听、不写任何通道文件，
@@ -1643,9 +2154,7 @@ partial class MuseHelper
         Log("START v" + Version + " mode=" + WorkMode);
         if (ProcessedIds == null)
             ProcessedIds = WorkMode == "file" ? LoadProcessedIds() : new HashSet<string>();
-        var processedIds = ProcessedIds;
         bool fileReady = false;
-        string pauseLoggedFile = null;  // 暂停堵队只记一次日志，不每 500ms 刷屏
         // Event-driven wakeup: the OS tells us when the command file or a
         // queue file changes, so the thread sleeps instead of polling.
         // A slow 5s fallback poll covers any missed event.
@@ -1695,10 +2204,9 @@ partial class MuseHelper
             Thread.Sleep(50);
             try
             {
-                // 队列优先，按文件名顺序逐批执行；暂停时非 status 批次留队不消费，
-                // 但不能堵住后面的 status/空批次（诊断通道要活着），跳过继续扫。
-                // 留队批次每轮都重新验 #ts，超过 300 秒自动按过期丢弃，不会陈旧执行。
-                if (!Paused) pauseLoggedFile = null;
+                // 文件扫描线程只验签、建任务、入调度器，不再自己执行：
+                // 暂停/过期/status 放行/队列上限与 MQTT 共用同一套调度规则。
+                // 入队后立刻删指令文件防重放（重启/模式切换时排队任务丢弃回执）。
                 foreach (string queueFile in PendingQueueFiles())
                 {
                     string raw;
@@ -1708,7 +2216,6 @@ partial class MuseHelper
                         try { File.Delete(queueFile); } catch { }
                         continue;
                     }
-                    // 文件通道必须验签：无签名/签不对/过期直接丢弃，不留队
                     string queueSource = "queue:" + Path.GetFileName(queueFile);
                     string verifiedBody;
                     if (!VerifyFileChannelBatch(raw, queueSource, out verifiedBody))
@@ -1719,33 +2226,15 @@ partial class MuseHelper
                         try { AtomicWriteText(DoneFile, rej); } catch { }
                         continue;
                     }
-                    raw = verifiedBody;
-                    // 先探一遍暂停状态：要留队的批次不能先删文件
-                    var probeLines = new List<string>(raw.Split(new char[] { '\r', '\n' }));
-                    string pid; int pTimeout; bool pKeep; bool pWait; List<string> pCmds;
-                    ParseBatchHeader(probeLines, out pid, out pTimeout, out pKeep, out pWait, out pCmds);
-                    bool statusOnly = IsStatusOnlyBatch(pCmds);
-                    if (Paused && !statusOnly && pCmds.Count > 0)
-                    {
-                        if (pauseLoggedFile != queueFile)
-                        {
-                            pauseLoggedFile = queueFile;
-                            Log("QUEUE paused: head " + Path.GetFileName(queueFile) +
-                                " waiting, queue=" + PendingQueueFiles().Length +
-                                " (status batches still run)");
-                        }
-                        continue;
-                    }
-                    // Clear before executing: if a command reboots the PC
-                    // or the helper restarts mid-batch, it must not replay.
+                    string donePath = Path.ChangeExtension(queueFile, ".done");
                     try { File.Delete(queueFile); } catch { }
-                    string receipt = ExecuteBatch(raw, "queue:" + Path.GetFileName(queueFile), processedIds);
-                    if (receipt != null)
-                    {
-                        string donePath = Path.ChangeExtension(queueFile, ".done");
-                        try { AtomicWriteText(donePath, receipt); } catch { }
-                        try { AtomicWriteText(DoneFile, receipt); } catch { }
-                    }
+                    BatchTask task = CreateTask(verifiedBody, queueSource,
+                        ParseTsUnix(verifiedBody), 0, delegate(BatchTask t)
+                        {
+                            try { AtomicWriteText(donePath, t.Receipt); } catch { }
+                            try { AtomicWriteText(DoneFile, t.Receipt); } catch { }
+                        });
+                    EnqueueTask(task);
                 }
                 // 旧指令文件同样必须带签名，无签名一律拒绝。
                 if (File.Exists(CmdFile))
@@ -1762,18 +2251,13 @@ partial class MuseHelper
                         }
                         else
                         {
-                        raw = verifiedBody;
-                        var probeLines = new List<string>(raw.Split(new char[] { '\r', '\n' }));
-                        string pid; int pTimeout; bool pKeep; bool pWait; List<string> pCmds;
-                        ParseBatchHeader(probeLines, out pid, out pTimeout, out pKeep, out pWait, out pCmds);
-                        bool statusOnly = IsStatusOnlyBatch(pCmds);
-                        if (!(Paused && !statusOnly && pCmds.Count > 0))
-                        {
                             try { File.WriteAllText(CmdFile, ""); } catch { }
-                            string receipt = ExecuteBatch(raw, "cmd-file", processedIds);
-                            if (receipt != null)
-                                AtomicWriteText(DoneFile, receipt);
-                        }
+                            BatchTask task = CreateTask(verifiedBody, "cmd-file",
+                                ParseTsUnix(verifiedBody), 0, delegate(BatchTask t)
+                                {
+                                    try { AtomicWriteText(DoneFile, t.Receipt); } catch { }
+                                });
+                            EnqueueTask(task);
                         }
                     }
                 }
@@ -2290,7 +2774,7 @@ partial class MuseHelper
 
         public void Subscribe(string topic)
         {
-            int id = nextPacketId++;
+            int id = Interlocked.Increment(ref nextPacketId);
             var body = new List<byte>();
             body.Add((byte)(id >> 8)); body.Add((byte)(id & 0xff));
             body.AddRange(Utf(topic));
@@ -2300,7 +2784,7 @@ partial class MuseHelper
 
         public void Publish(string topic, string text, bool retain)
         {
-            int id = nextPacketId++;
+            int id = Interlocked.Increment(ref nextPacketId);
             var body = new List<byte>();
             body.AddRange(Utf(topic));
             body.Add((byte)(id >> 8)); body.Add((byte)(id & 0xff));
@@ -2373,85 +2857,41 @@ partial class MuseHelper
         return false;
     }
 
-    // MQTT 内存队列里的一批：带入队时间，解密/验 #ts/分类只做一次并缓存，
-    // 暂停堵队时执行线程要扫描队列找 status 批次，不能每 500ms 重复解密。
-    class MqttQueuedBatch
+    // MQTT 入口：读线程解密验签、建任务、入调度器；回执由任务的 Reply
+    // 出口发布（输出/截图随任务走）。签名坏/#ts 过期直接丢弃不回执（原语义）。
+    static void EnqueueMqttWire(string wire, MqttConfig cfg, byte[] key,
+        MqttClient client, int connectionId)
     {
-        public string Wire;
-        public DateTime EnqueuedUtc;
-        public bool Inspected;
-        public bool Drop;        // 签名坏或 #ts 过期：直接丢弃，不回执（原语义）
-        public string Plain;
-        public string Id;
-        public bool Empty;
-        public bool StatusOnly;
-    }
-
-    static void InspectMqttBatch(MqttQueuedBatch item, byte[] key)
-    {
-        if (item.Inspected) return;
-        item.Inspected = true;
         string plain;
-        try { plain = MqttDecrypt(item.Wire, key); }
-        catch { item.Drop = true; Log("MQTT drop: bad signature/format"); return; }
-        item.Plain = plain;
-        long ts = 0;
-        foreach (string line in plain.Split(new char[] { '\r', '\n' }))
+        try { plain = MqttDecrypt(wire, key); }
+        catch { Log("MQTT drop: bad signature/format"); return; }
+        long ts = ParseTsUnix(plain);
+        long now = UnixNow();
+        if (ts == 0 || Math.Abs(now - ts) > SchedulerCore.QueueTtlSeconds)
         {
-            string t = line.Trim();
-            if (t.StartsWith("#ts ")) long.TryParse(t.Substring(4).Trim(), out ts);
+            Log("MQTT drop: stale timestamp");
+            return;
         }
-        var lines = new List<string>(plain.Split(new char[] { '\r', '\n' }));
-        string id; int timeoutMs; bool keepFocus; bool waitUser; List<string> commands;
-        ParseBatchHeader(lines, out id, out timeoutMs, out keepFocus, out waitUser, out commands);
-        item.Id = id;
-        item.Empty = commands.Count == 0;
-        item.StatusOnly = IsStatusOnlyBatch(commands);
-        long now = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
-        if (ts == 0 || Math.Abs(now - ts) > QueueBatchTtlSeconds)
+        BatchTask task = CreateTask(plain, "mqtt", ts, connectionId, delegate(BatchTask t)
         {
-            item.Drop = true;
-            Log("MQTT drop: stale timestamp id=" + (id ?? "-"));
-        }
-    }
-
-    static bool IsDuplicateBatch(MqttQueuedBatch item)
-    {
-        return item.Id != null && ProcessedIds != null && ProcessedIds.Contains(item.Id);
-    }
-
-    static void PublishMqttReceipt(string receipt, MqttConfig cfg, byte[] key, MqttClient client, bool includeOut)
-    {
-        // MQTT 模式输出与截图都在内存里，随回执一起发回，不写 out/done/shot 文件。
-        // 只在执行线程、ExecuteBatch 返回后立刻调用，BatchLock 保证不和下一批串输出。
-        var result = new System.Text.StringBuilder(receipt);
-        if (includeOut && LastOutText != null)
-            result.Append("\r\n---OUT---\r\n").Append(LastOutText);
-        if (includeOut && LastShotBase64 != null && LastShotBase64.Length < 1100 * 1024)
-            result.Append("\r\n---SHOT-BASE64---\r\n").Append(LastShotBase64);
-        client.Publish(cfg.Topic + "/result", MqttEncrypt(result.ToString(), key), false);
-    }
-
-    // 执行一批已检查的 MQTT 指令并回执。暂停中返回 false 表示还没执行，留队等恢复。
-    static bool HandleMqttCommand(MqttQueuedBatch item, MqttConfig cfg, byte[] key, MqttClient client)
-    {
-        if (ProcessedIds == null) ProcessedIds = new HashSet<string>();
-        string receipt = ExecuteBatch(item.Plain, "mqtt", ProcessedIds);
-        if (receipt == null) return false; // 暂停中，等恢复
-        PublishMqttReceipt(receipt, cfg, key, client, true);
-        return true;
-    }
-
-    // 排队超过有效期：丢弃并回执 expired，绝不执行陈旧的点击/输入。
-    static void DropExpiredMqttBatch(MqttQueuedBatch item, int queueCount, MqttConfig cfg, byte[] key, MqttClient client)
-    {
-        int ageSec = (int)(DateTime.UtcNow - item.EnqueuedUtc).TotalSeconds;
-        Log("MQTT drop: queued batch expired id=" + (item.Id ?? "-") +
-            " age=" + ageSec + "s queue=" + queueCount);
-        string receipt = DateTime.Now.ToString("o") + "\r\nid=" + (item.Id ?? "-") +
-            "\r\nresult=expired\r\nsource=mqtt\r\nEXPIRED 排队 " + ageSec +
-            " 秒超过 " + QueueBatchTtlSeconds + " 秒有效期，批次未执行\r\n";
-        PublishMqttReceipt(receipt, cfg, key, client, false);
+            var result = new System.Text.StringBuilder(t.Receipt);
+            if (t.DropResult == null && t.OutText != null)
+                result.Append("\r\n---OUT---\r\n").Append(t.OutText);
+            if (t.DropResult == null && t.ShotBase64 != null && t.ShotBase64.Length < 1100 * 1024)
+                result.Append("\r\n---SHOT-BASE64---\r\n").Append(t.ShotBase64);
+            try
+            {
+                client.Publish(cfg.Topic + "/result", MqttEncrypt(result.ToString(), key), false);
+            }
+            catch (Exception ex)
+            {
+                // 回执发不出去说明连接已死：关掉触发连接线程重连，
+                // 批次已执行靠 #id 去重防重演。
+                Log("MQTT receipt publish failed: " + ex.Message);
+                try { client.Close(); } catch { }
+            }
+        });
+        EnqueueTask(task);
     }
 
     static void MqttLoop()
@@ -2510,11 +2950,10 @@ partial class MuseHelper
             {
                 client.Subscribe(cfg.Topic + "/cmd");
                 client.Publish(cfg.Topic + "/online", "1", true);
-                // 三线程拆分：读线程只收消息入队、心跳线程每 20 秒发 PINGREQ、
-                // 本线程按顺序执行批次。执行慢批次（如 esp32 connect）时心跳不断，
-                // 不再超过 keepalive 60 秒被 broker 踢掉；批次顺序/去重/回执语义不变。
-                var cmdQueue = new List<MqttQueuedBatch>();
-                var cmdEvent = new AutoResetEvent(false);
+                // 线程拆分：读线程验签建任务入调度器、心跳线程每 20 秒发 PINGREQ、
+                // 本线程只管连接/重连，批次由独立执行器消费。执行再慢也不耽误
+                // 心跳和重连；断开时本连接排队任务丢弃防重放，正在执行的跑完。
+                int connectionId = Interlocked.Increment(ref MqttConnectionSeq);
                 var connDead = new ManualResetEvent(false);
                 string deadReason = "";
                 var reader = new Thread(new ThreadStart(delegate
@@ -2534,18 +2973,7 @@ partial class MuseHelper
                                 throw;
                             }
                             if (isMsg && topic == cfg.Topic + "/cmd")
-                            {
-                                lock (cmdQueue)
-                                {
-                                    cmdQueue.Add(new MqttQueuedBatch
-                                    {
-                                        Wire = text,
-                                        EnqueuedUtc = DateTime.UtcNow
-                                    });
-                                    MqttQueueCount = cmdQueue.Count;
-                                }
-                                cmdEvent.Set();
-                            }
+                                EnqueueMqttWire(text, cfg, key, client, connectionId);
                         }
                     }
                     catch (Exception ex)
@@ -2556,7 +2984,7 @@ partial class MuseHelper
                             Log("MQTT read failed: " + ex.Message);
                         }
                     }
-                    finally { connDead.Set(); cmdEvent.Set(); }
+                    finally { connDead.Set(); }
                 }));
                 reader.IsBackground = true;
                 reader.Start();
@@ -2578,7 +3006,6 @@ partial class MuseHelper
                                 Log("MQTT ping failed: " + ex.Message);
                             }
                             connDead.Set();
-                            cmdEvent.Set();
                             try { client.Close(); } catch { }
                             return;
                         }
@@ -2586,112 +3013,9 @@ partial class MuseHelper
                 }));
                 pinger.IsBackground = true;
                 pinger.Start();
-                MqttQueuedBatch pauseLoggedHead = null;
-                while (!MqttRestartRequested)
-                {
-                    // 连接已死就出去重连，队列随连接丢弃；不能因为暂停堵队就永远不查断线。
-                    if (connDead.WaitOne(0)) break;
-                    MqttQueuedBatch head = null;
-                    int queueCount;
-                    lock (cmdQueue)
-                    {
-                        queueCount = cmdQueue.Count;
-                        if (queueCount > 0) head = cmdQueue[0];
-                        MqttQueueCount = queueCount;
-                    }
-                    if (head == null)
-                    {
-                        MqttQueueHead = "-";
-                        pauseLoggedHead = null;
-                        cmdEvent.WaitOne(500);
-                        continue;
-                    }
-                    InspectMqttBatch(head, key);
-                    bool headBlocked = Paused && !head.Drop && !head.StatusOnly &&
-                                       !head.Empty && !IsDuplicateBatch(head) &&
-                                       !IsQueueBatchExpired(head.EnqueuedUtc, DateTime.UtcNow);
-                    MqttQueueHead = (headBlocked ? "paused:" : "") + "id=" + (head.Id ?? "-");
-                    if (!Paused) pauseLoggedHead = null;
-
-                    // 选下一批处理：正常严格按队列顺序；只有队头被暂停堵住时，
-                    // 才越过它处理后面的 status/空/重复/过期批次，非 status 顺序不变。
-                    MqttQueuedBatch pick = null;
-                    bool pickExpired = false;
-                    if (head.Drop) pick = head;
-                    else if (IsQueueBatchExpired(head.EnqueuedUtc, DateTime.UtcNow))
-                    {
-                        pick = head;
-                        pickExpired = !IsDuplicateBatch(head);
-                    }
-                    else if (!headBlocked) pick = head;
-                    else
-                    {
-                        if (pauseLoggedHead != head)
-                        {
-                            pauseLoggedHead = head;
-                            Log("MQTT queue paused: head id=" + (head.Id ?? "-") +
-                                " waiting, queue=" + queueCount +
-                                " (status batches still run; queued batches expire after " +
-                                QueueBatchTtlSeconds + "s)");
-                        }
-                        List<MqttQueuedBatch> snapshot;
-                        lock (cmdQueue) { snapshot = new List<MqttQueuedBatch>(cmdQueue); }
-                        for (int i = 1; i < snapshot.Count; i++)
-                        {
-                            MqttQueuedBatch item = snapshot[i];
-                            InspectMqttBatch(item, key);
-                            if (item.Drop) { pick = item; break; }
-                            if (IsQueueBatchExpired(item.EnqueuedUtc, DateTime.UtcNow))
-                            {
-                                pick = item;
-                                pickExpired = !IsDuplicateBatch(item);
-                                break;
-                            }
-                            if (item.StatusOnly || item.Empty || IsDuplicateBatch(item))
-                            {
-                                pick = item;
-                                break;
-                            }
-                        }
-                        if (pick == null)
-                        {
-                            // 队头暂停中、后面也没有可处理的批次：等新批次或恢复执行。
-                            cmdEvent.WaitOne(500);
-                            continue;
-                        }
-                    }
-
-                    bool done = true;
-                    try
-                    {
-                        if (pick.Drop) { /* 丢弃原因已在 InspectMqttBatch 记日志 */ }
-                        else if (pickExpired) DropExpiredMqttBatch(pick, queueCount, cfg, key, client);
-                        else done = HandleMqttCommand(pick, cfg, key, client);
-                    }
-                    catch (Exception ex)
-                    {
-                        // 回执发布失败等：连接已死，出去自动重连（批次去重防重演）
-                        if (deadReason.Length == 0) deadReason = DescribeException(ex);
-                        Log("MQTT command/receipt failed: " + ex.Message);
-                        break;
-                    }
-                    if (done)
-                    {
-                        lock (cmdQueue)
-                        {
-                            cmdQueue.Remove(pick);
-                            MqttQueueCount = cmdQueue.Count;
-                        }
-                        if (pick == head) pauseLoggedHead = null;
-                    }
-                    else
-                    {
-                        // 检查后、执行前刚被暂停：留队，下一轮走暂停扫描逻辑。
-                        Thread.Sleep(500);
-                    }
-                }
-                MqttQueueHead = "-";
-                MqttQueueCount = 0;
+                // 连接线程只等断线/重启请求，不执行批次。
+                while (!MqttRestartRequested && !connDead.WaitOne(500)) { }
+                ClearMqttTasks(connectionId, "connection closed");
                 try { client.Close(); } catch { }
                 if (!MqttRestartRequested && deadReason.Length > 0)
                     throw new Exception(deadReason);
