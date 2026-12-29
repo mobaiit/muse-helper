@@ -528,7 +528,9 @@ partial class MuseHelper
         metric1.Controls.Add(metric1Rail);
         var metric1Title = UiLabel("MQTT 通道", UiTheme.SmallBold, UiTheme.Muted, 18, 12, true);
         metric1.Controls.Add(metric1Title);
-        metric1.Controls.Add(UiLabel("\uE774", UiTheme.IconSmall, UiTheme.AccentLo, 184, 12, true));
+        // 标题图标紧贴标题文字右侧（refresh 按当前标题宽度定位），不放右上角
+        var metric1Icon = UiLabel("\uE774", UiTheme.IconSmall, UiTheme.AccentLo, 92, 12, true);
+        metric1.Controls.Add(metric1Icon);
         // 只显示一行：状态 + 连接信息，不上下两行重复状态
         var mqttSubLabel = UiEllipsisLabel("", UiTheme.BodyBold, UiTheme.SubText, 16, 42, 185);
         metric1.Controls.Add(mqttSubLabel);
@@ -544,7 +546,40 @@ partial class MuseHelper
         metric2.Controls.Add(metric2Rail);
         var metric2Title = UiLabel("指令队列", UiTheme.SmallBold, UiTheme.Muted, 18, 12, true);
         metric2.Controls.Add(metric2Title);
-        metric2.Controls.Add(UiLabel("\uE8A7", UiTheme.IconSmall, UiTheme.Info, 184, 12, true));
+        var metric2Icon = UiLabel("\uE8A7", UiTheme.IconSmall, UiTheme.Info, 76, 12, true);
+        metric2.Controls.Add(metric2Icon);
+        // 清理按钮放卡片右上角（layoutMetrics 按卡宽右对齐），与标题图标不冲突；
+        // 点击立即清理等待执行的指令，不弹确认，正在执行的不受影响。
+        var clearQueueBtn = new ModernButton();
+        clearQueueBtn.Kind = ButtonKind.Ghost;
+        clearQueueBtn.Text = "清理";
+        clearQueueBtn.Glyph = "\uE74D";
+        clearQueueBtn.Location = new Point(135, 8);
+        clearQueueBtn.Size = new Size(72, 28);
+        clearQueueBtn.Enabled = false;
+        uiTips.SetToolTip(clearQueueBtn, "清理等待执行的指令（不影响正在执行的）");
+        clearQueueBtn.Click += delegate
+        {
+            clearQueueBtn.Enabled = false;
+            var th = new Thread(new ThreadStart(delegate
+            {
+                int n = 0;
+                try { n = ClearQueuedTasks(); } catch { }
+                try
+                {
+                    form.BeginInvoke(new Action(delegate
+                    {
+                        if (refresh != null) refresh();
+                        if (n > 0)
+                            showToast("Muse小助手", "已清理 " + n + " 条等待执行的指令", ToastKind.Info);
+                    }));
+                }
+                catch { }
+            }));
+            th.IsBackground = true;
+            th.Start();
+        };
+        metric2.Controls.Add(clearQueueBtn);
         var queueValueLabel = UiLabel("0 条", UiTheme.H3, UiTheme.Text, 18, 34, true);
         metric2.Controls.Add(queueValueLabel);
         var metric2Sub = UiLabel("等待执行的指令", UiTheme.Small, UiTheme.SubText, 18, 58, true);
@@ -559,8 +594,10 @@ partial class MuseHelper
         metric3Rail.Location = new Point(0, 12);
         metric3Rail.Size = new Size(4, 62);
         metric3.Controls.Add(metric3Rail);
-        metric3.Controls.Add(UiLabel("\uE81C", UiTheme.IconSmall, UiTheme.Success, 184, 12, true));
-        metric3.Controls.Add(UiLabel("上次指令", UiTheme.SmallBold, UiTheme.Muted, 18, 12, true));
+        var metric3Title = UiLabel("上次指令", UiTheme.SmallBold, UiTheme.Muted, 18, 12, true);
+        metric3.Controls.Add(metric3Title);
+        var metric3Icon = UiLabel("\uE81C", UiTheme.IconSmall, UiTheme.Success, 76, 12, true);
+        metric3.Controls.Add(metric3Icon);
         var lastTimeLabel = UiLabel("—", UiTheme.H3, UiTheme.Text, 18, 34, true);
         metric3.Controls.Add(lastTimeLabel);
         var lastDescLabel = UiEllipsisLabel("还没有执行过指令", UiTheme.Small, UiTheme.SubText, 18, 58, 185);
@@ -2307,6 +2344,17 @@ partial class MuseHelper
             mqttToggle.Checked = !MqttManualOff;
             metric1Title.Text = mqttMode ? "MQTT 通道" : "指令文件";
             metric2Title.Text = mqttMode ? "内存队列" : "队列文件";
+            // 标题图标紧贴标题文字右侧：按缩放后的标题实际宽度定位，
+            // 标题随模式变长短、窗口缩放时都跟随，不裁切不重叠。
+            metric1Icon.Left = metric1Title.Left +
+                TextRenderer.MeasureText(metric1Title.Text, metric1Title.Font).Width + 6;
+            metric1Icon.Top = metric1Title.Top;
+            metric2Icon.Left = metric2Title.Left +
+                TextRenderer.MeasureText(metric2Title.Text, metric2Title.Font).Width + 6;
+            metric2Icon.Top = metric2Title.Top;
+            metric3Icon.Left = metric3Title.Left +
+                TextRenderer.MeasureText(metric3Title.Text, metric3Title.Font).Width + 6;
+            metric3Icon.Top = metric3Title.Top;
             metric2Sub.Text = mqttMode ? "等待执行的指令（内存）" : "等待执行的指令文件";
             mqttFileModeLabel.Visible = !mqttMode;
             channelCard.Enabled = mqttMode;
@@ -2364,6 +2412,12 @@ partial class MuseHelper
             mqttSubLabel.ForeColor = mqttMode ? UiMqttColor(MqttState) : UiTheme.SubText;
             queueValueLabel.Text = queue + " 条";
             queueValueLabel.ForeColor = queue > 0 ? UiTheme.Info : UiTheme.Text;
+            // 队列为 0 时清理按钮置灰禁用，有排队时可用
+            if (clearQueueBtn.Enabled != (queue > 0))
+            {
+                clearQueueBtn.Enabled = queue > 0;
+                clearQueueBtn.Invalidate();
+            }
             lastTimeLabel.Text = LastCommandDesc.Length > 0 ? LastCommandTime : "—";
             lastDescLabel.Text = LastCommandDesc.Length > 0 ? LastCommandDesc : "还没有执行过指令";
 
@@ -2488,6 +2542,8 @@ partial class MuseHelper
             metric3.Left = 28 + (w + 12) * 2; metric3.Width = avail - (w + 12) * 2;
             mqttSubLabel.Width = Math.Max(60, w - 36);
             lastDescLabel.Width = Math.Max(60, metric3.Width - 36);
+            // 清理按钮贴内存队列卡右上角，不挤压标题/数值文字
+            clearQueueBtn.Left = Math.Max(120, w - clearQueueBtn.Width - 14);
         };
         layoutMetrics();
         layoutMqtt();

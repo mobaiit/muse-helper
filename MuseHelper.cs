@@ -559,6 +559,32 @@ partial class MuseHelper
             CurrentTask = t2; WriteOut("two");
             CurrentTask = null;
             schedOk = schedOk && t1.OutText == "one" && t2.OutText == "two";
+            // 手动清理：暂停队列排空、status 队列一并清、正在执行的任务不在队列里不受影响、
+            // 清理后新任务可入队、空队列清理无副作用、被清任务回执 cleared 只回一次
+            var executing = mk(new List<string> { "click 9 9" });
+            var waitQ = new List<BatchTask>
+            {
+                mk(new List<string> { "ps echo" }),
+                mk(new List<string> { "click 5 6" })
+            };
+            var waitStatusQ = new List<BatchTask> { mk(new List<string> { "status" }) };
+            var clearedTasks = SchedulerCore.DrainQueues(waitQ, waitStatusQ);
+            int replyCount = 0;
+            foreach (BatchTask ct in clearedTasks)
+            {
+                ct.Source = "mqtt";
+                ct.Reply = delegate(BatchTask t) { replyCount++; };
+                FinishDroppedTask(ct, "cleared", "CLEARED 已被用户清理，排队批次未执行", false);
+            }
+            waitQ.Add(mk(new List<string> { "capture" }));
+            var clearedEmpty = SchedulerCore.DrainQueues(
+                new List<BatchTask>(), new List<BatchTask>());
+            schedOk = schedOk && clearedTasks.Count == 3 &&
+                      waitStatusQ.Count == 0 && waitQ.Count == 1 &&
+                      executing.Receipt == null && executing.DropResult == null &&
+                      replyCount == 3 && clearedEmpty.Count == 0 &&
+                      clearedTasks[0].Receipt.IndexOf("result=cleared") >= 0 &&
+                      clearedTasks[2].Receipt.IndexOf("result=cleared") >= 0;
             ok = ok && schedOk;
         }
         catch { ok = false; }
@@ -1615,6 +1641,9 @@ partial class MuseHelper
     // 执行器独立线程消费普通队列，status 走独立只读线程不进普通队列；
     // 连接线程只管连接/心跳/重连，不再兼任执行。输出随任务对象走。
     static readonly object SchedulerLock = new object();
+    // 文件扫描与手动清理互斥：清理删 .cmd 文件时扫描线程不能同时读文件入队，
+    // 否则已清理的批次会在清理后又进队列。锁顺序固定 FileScanLock -> SchedulerLock。
+    static readonly object FileScanLock = new object();
     static readonly List<BatchTask> TaskQueue = new List<BatchTask>();
     static readonly List<BatchTask> StatusQueue = new List<BatchTask>();
     static readonly HashSet<string> QueuedIds = new HashSet<string>();
@@ -1745,15 +1774,29 @@ partial class MuseHelper
     // 刷新队列健康状态（条数/队头/等待/堵住原因），status 与界面共用。
     static void RefreshQueueHealth()
     {
+        // 文件模式下还没被扫描入队的 .cmd 文件也算等待执行，
+        // 界面条数、清理按钮可用状态与 status 的 queue 都包含它们。
+        string[] pendingFiles = WorkMode == "file" ? PendingQueueFiles() : new string[0];
         lock (SchedulerLock)
         {
-            QueueCount = TaskQueue.Count + StatusQueue.Count;
+            QueueCount = TaskQueue.Count + StatusQueue.Count + pendingFiles.Length;
             if (TaskQueue.Count == 0)
             {
-                QueueHead = StatusQueue.Count > 0
-                    ? "status:id=" + (StatusQueue[0].Id ?? "-") : "-";
-                QueueWaitSec = StatusQueue.Count > 0
-                    ? (int)(DateTime.UtcNow - StatusQueue[0].EnqueuedUtc).TotalSeconds : 0;
+                if (StatusQueue.Count > 0)
+                {
+                    QueueHead = "status:id=" + (StatusQueue[0].Id ?? "-");
+                    QueueWaitSec = (int)(DateTime.UtcNow - StatusQueue[0].EnqueuedUtc).TotalSeconds;
+                }
+                else if (pendingFiles.Length > 0)
+                {
+                    QueueHead = "file:" + Path.GetFileName(pendingFiles[0]);
+                    QueueWaitSec = 0;
+                }
+                else
+                {
+                    QueueHead = "-";
+                    QueueWaitSec = 0;
+                }
                 QueueBlockedReason = "";
                 return;
             }
@@ -1829,6 +1872,71 @@ partial class MuseHelper
             Log("BATCH dropped source=mqtt id=" + (t.Id ?? "-") + " " + reason);
         SchedulerWake.Set();
         StatusWake.Set();
+    }
+
+    // 用户在运行状态页点「清理」：清掉所有等待执行的排队指令，立即生效不确认。
+    // MQTT 模式清普通队列与 status 队列中尚未执行的任务，逐条回执 result=cleared；
+    // 文件模式另删队列目录里等待执行的 .cmd 文件（写同名 .done 回执 cleared）
+    // 并清空旧指令文件，不动 done 回执和用户其他文件。
+    // 正在执行的那一批已被执行器取走、不在队列里，不受影响；
+    // 暂停状态不变（清理不等于恢复执行），清理后新指令照常入队。
+    // 返回清理条数。回执在锁外发送，避免发布慢时堵住入队/出队。
+    static int ClearQueuedTasks()
+    {
+        var cleared = new List<BatchTask>();
+        int fileCleared = 0;
+        lock (FileScanLock)
+        {
+            if (WorkMode == "file")
+            {
+                foreach (string queueFile in PendingQueueFiles())
+                {
+                    try { File.Delete(queueFile); }
+                    catch { continue; }
+                    fileCleared++;
+                    string src = "queue:" + Path.GetFileName(queueFile);
+                    string receipt = DateTime.Now.ToString("o") +
+                        "\r\nid=-\r\nresult=cleared\r\nsource=" + src +
+                        "\r\nCLEARED 已被用户清理，排队批次未执行\r\n";
+                    try { AtomicWriteText(Path.ChangeExtension(queueFile, ".done"), receipt); } catch { }
+                    try { AtomicWriteText(DoneFile, receipt); } catch { }
+                }
+                try
+                {
+                    if (File.Exists(CmdFile) && File.ReadAllText(CmdFile).Trim().Length > 0)
+                    {
+                        File.WriteAllText(CmdFile, "");
+                        fileCleared++;
+                        string receipt = DateTime.Now.ToString("o") +
+                            "\r\nid=-\r\nresult=cleared\r\nsource=cmd-file" +
+                            "\r\nCLEARED 已被用户清理，排队批次未执行\r\n";
+                        try { AtomicWriteText(DoneFile, receipt); } catch { }
+                    }
+                }
+                catch { }
+            }
+            lock (SchedulerLock)
+            {
+                cleared = SchedulerCore.DrainQueues(TaskQueue, StatusQueue);
+                foreach (BatchTask t in cleared)
+                {
+                    if (t.Id != null) QueuedIds.Remove(t.Id);
+                    t.Queued = false;
+                }
+            }
+        }
+        RefreshQueueHealth();
+        foreach (BatchTask t in cleared)
+            FinishDroppedTask(t, "cleared",
+                "CLEARED 已被用户清理，排队批次未执行（正在执行的批次不受影响）", false);
+        int total = cleared.Count + fileCleared;
+        Log("QUEUE cleared by user: " + total + " waiting task(s) removed" +
+            (fileCleared > 0 ? " (" + fileCleared + " queue file(s))" : "") +
+            ", executing task untouched, paused=" + Paused);
+        RefreshQueueHealth();
+        SchedulerWake.Set();
+        StatusWake.Set();
+        return total;
     }
 
     static void StartScheduler()
@@ -2202,7 +2310,8 @@ partial class MuseHelper
             wake.WaitOne((Paused || pending) ? 500 : 5000);
             // Debounce: let the writer finish before reading.
             Thread.Sleep(50);
-            try
+            // 与手动清理互斥：清理删 .cmd 时不能同时读文件入队（锁序 FileScanLock -> SchedulerLock）
+            lock (FileScanLock) try
             {
                 // 文件扫描线程只验签、建任务、入调度器，不再自己执行：
                 // 暂停/过期/status 放行/队列上限与 MQTT 共用同一套调度规则。

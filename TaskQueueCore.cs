@@ -30,7 +30,7 @@ class BatchTask
     public string OutText;            // 本批输出（随任务走，不串批）
     public string ShotBase64;         // 本批截图（随任务走）
     public string Receipt;            // 回执文本，执行/丢弃后填
-    public string DropResult;         // empty/duplicate/expired/queue-full/dropped，非空表示未执行被丢弃
+    public string DropResult;         // empty/duplicate/expired/queue-full/dropped/cleared，非空表示未执行被丢弃
     public Action<BatchTask> Reply;   // 回执出口（MQTT 发布 / 写 done 文件），由通道注入
     public bool UserWaitTimedOut;     // 等用户停手超时后，本批后续输入指令直接失败不再干等
 }
@@ -107,6 +107,20 @@ static class SchedulerCore
             if (queue[i].Kind == BatchKind.ReadOnly) return i;
         }
         return -1;
+    }
+
+    // 用户手动清理：把普通队列与 status 队列里尚未执行的任务全部摘出返回，
+    // 调用方负责回执 cleared。正在执行的任务已被执行器取走、不在队列里，
+    // 天然不受影响；清理后队列为空，新任务照常入队。调用方须持调度锁，
+    // 与入队/出队互斥，保证同一任务只被摘一次、只回执一次。
+    public static List<BatchTask> DrainQueues(List<BatchTask> queue, List<BatchTask> statusQueue)
+    {
+        var cleared = new List<BatchTask>();
+        cleared.AddRange(queue);
+        cleared.AddRange(statusQueue);
+        queue.Clear();
+        statusQueue.Clear();
+        return cleared;
     }
 
     // 每条指令的截止时间（毫秒）。ps 沿用批次 #timeout；天然慢的指令
