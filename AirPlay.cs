@@ -87,6 +87,62 @@ partial class MuseHelper
         return AirPlayRunning() ? "投屏运行中（" + AirPlayName + "，UxPlay " + v + "）" : "已安装 UxPlay " + v + "，未运行";
     }
 
+    // 投屏参数（指令通道 airplay set / status 用，与投屏页同一套配置）：
+    // decode=auto|hw|sw fps=5|10|15|30|60 sync=low|sync
+    // size=portrait|portrait720|landscape audio=on|off h265=on|off
+    // topmost=on|off winsize=small|medium|large
+    static readonly string[][] AirPlayParamDefs = new string[][]
+    {
+        new string[] { "decode", "auto", "auto|hw|sw" },
+        new string[] { "fps", "30", "5|10|15|30|60" },
+        new string[] { "sync", "low", "low|sync" },
+        new string[] { "size", "portrait720", "portrait|portrait720|landscape" },
+        new string[] { "audio", "off", "on|off" },
+        new string[] { "h265", "on", "on|off" },
+        new string[] { "topmost", "off", "on|off" },
+        new string[] { "winsize", "medium", "small|medium|large" },
+    };
+
+    static string AirPlayParamsLine()
+    {
+        var parts = new System.Collections.Generic.List<string>();
+        foreach (string[] def in AirPlayParamDefs)
+            parts.Add(def[0] + "=" + AirPlayCfg("airplay_" + def[0], def[1]));
+        return string.Join(" ", parts.ToArray());
+    }
+
+    // airplay set fps=30 audio=on ...：逐项校验，非法项报错不写；
+    // 下次启动投屏生效（运行中改参数需 stop 后 start）。
+    static string AirPlaySetParams(string args)
+    {
+        string[] tokens = (args ?? "").Split(new char[] { ' ' },
+            StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length == 0)
+            return "用法 airplay set fps=30 size=portrait720 audio=off（当前 " +
+                   AirPlayParamsLine() + "）";
+        var applied = new System.Collections.Generic.List<string>();
+        foreach (string token in tokens)
+        {
+            int eq = token.IndexOf('=');
+            if (eq <= 0) throw new Exception("参数格式不对：" + token + "（应为 key=value）");
+            string key = token.Substring(0, eq).Trim().ToLowerInvariant();
+            string value = token.Substring(eq + 1).Trim().ToLowerInvariant();
+            string[] def = null;
+            foreach (string[] d in AirPlayParamDefs)
+                if (d[0] == key) { def = d; break; }
+            if (def == null)
+                throw new Exception("未知投屏参数 " + key + "（可设 decode/fps/sync/size/audio/h265/topmost/winsize）");
+            bool ok = false;
+            foreach (string v in def[2].Split('|'))
+                if (v == value) { ok = true; break; }
+            if (!ok) throw new Exception("投屏参数 " + key + " 取值不对：" + value + "（可选 " + def[2] + "）");
+            WriteConfigValue("airplay_" + key, value);
+            applied.Add(key + "=" + value);
+        }
+        return "投屏参数已设置 " + string.Join(" ", applied.ToArray()) +
+               (AirPlayRunning() ? "（运行中，下次启动生效：stop 后 start）" : "（下次启动生效）");
+    }
+
     static string AirPlayGuideText()
     {
         return "• 组件不打包进小助手：点「一键安装UxPlay」自动下载安装。\r\n\r\n" +

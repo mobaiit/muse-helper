@@ -1,118 +1,107 @@
 #!/usr/bin/env python3
-"""Muse side client for the MuseHelper signed file channel.
+"""Muse小助手 v2 文件兼容通道客户端（muse_client.py 的薄封装）。
 
-Usage:
-  muse_file.py --config muse-helper-mqtt.json --dir <MuseHelper dir> status
-  muse_file.py --config muse-helper-mqtt.json --dir <MuseHelper dir> --batch-file batch.txt
-  muse_file.py --config muse-helper-mqtt.json --cmd-file <path> status
+用法：
+  muse_file.py --card card.json --dir <%LOCALAPPDATA%\\MuseHelper> status
+  muse_file.py --dir <小助手数据目录> --batch-file batch.txt
+  muse_file.py --cmd-file <muse-helper-cmd.txt 路径> status
 
-The file channel requires an HMAC signature: the first line of a batch is
-"#sig <base64>", followed by "#id", "#ts <unix seconds>" and the commands.
-The signature covers everything after the #sig line, canonicalized as:
-each line stripped, empty lines dropped, joined with "\\n", UTF-8 encoded.
-The signing key is derived from the config key with the HMAC label
-"muse-helper-file-mac" (same scheme as the MQTT channel, different label).
-Unsigned, tampered or stale (>300s) batches are rejected by the helper.
+文件通道是兼容/救援通道，默认关闭，需主人在小助手设置里手动开，
+且不能用来配对——先走管道 / Tailscale / MQTT 配对拿到令牌。
+批次格式：首行 "#brain <brainId>"，次行 "#sig <base64>"，
+签名密钥由本智能体令牌派生（见 muse_client.py 头部注释），
+旧共享 key 签名一律无效。无签名、签不对、#ts 过期（>300 秒）都会被拒。
 
-By default the batch is dropped into <dir>/muse-helper-queue/ and the
-script waits for the matching .done receipt and prints it.
+本脚本必须和 muse_client.py 放在同一目录。不需要 openssl。
 """
 import argparse
-import base64
-import hashlib
-import hmac
-import json
 import os
 import sys
 import time
 import uuid
 
-
-def derive(key: bytes, label: str) -> bytes:
-    return hmac.new(key, label.encode(), hashlib.sha256).digest()
-
-
-def canonical(body: str) -> str:
-    kept = [line.strip() for line in body.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
-    return "\n".join(line for line in kept if line)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import muse_client
 
 
-def sign(body: str, key: bytes) -> str:
-    mac = hmac.new(derive(key, "muse-helper-file-mac"),
-                   canonical(body).encode(), hashlib.sha256).digest()
-    return base64.b64encode(mac).decode()
-
-
-def build_batch(commands, key: bytes) -> str:
-    body_lines = ["#id " + uuid.uuid4().hex[:16], "#ts " + str(int(time.time()))]
-    body_lines += [c for c in commands if c.strip()]
-    body = "\r\n".join(body_lines) + "\r\n"
-    return "#sig " + sign(body, key) + "\r\n" + body
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Send a signed batch via the MuseHelper file channel")
-    ap.add_argument("--config", required=True, help="path to muse-helper-mqtt.json (for the key)")
-    ap.add_argument("--dir", help="MuseHelper data dir; batch goes to its muse-helper-queue/")
-    ap.add_argument("--cmd-file", help="write the batch to this legacy cmd file instead of the queue")
-    ap.add_argument("--batch-file", help="read commands from this file, one per line")
-    ap.add_argument("--timeout", type=float, default=120, help="seconds to wait for the receipt")
-    ap.add_argument("--no-wait", action="store_true", help="do not wait for the receipt")
-    ap.add_argument("commands", nargs="*", help="commands, one argument each")
-    args = ap.parse_args()
-
-    with open(args.config, encoding="utf-8") as f:
-        cfg = json.load(f)
-    key = base64.b64decode(cfg["key"])
-
+def cmd_file_mode(args) -> int:
+    """写单个指令文件（旧 muse-helper-cmd.txt 位置），等 muse-helper-done.txt 更新。"""
+    card = muse_client.load_card(args)
+    store = muse_client.load_token_store(args.token_file)
+    _, entry = muse_client.find_entry(store, card, args.machine)
+    if not entry or not entry.get("token"):
+        print("还没配对过，文件通道不能配对。先走管道/Tailscale/MQTT 配对：\n"
+              "  muse_client.py --card card.json status", file=sys.stderr)
+        return 3
     commands = list(args.commands)
     if args.batch_file:
         with open(args.batch_file, encoding="utf-8") as f:
-            commands += [line.rstrip("\n") for line in f]
-    # Caller-supplied #id/#ts/#sig are dropped; this script sets its own.
-    commands = [c for c in commands
-                if not c.strip().startswith(("#id ", "#ts ", "#sig "))]
-    if not any(c.strip() and not c.strip().startswith("#") for c in commands):
-        print("no commands given", file=sys.stderr)
-        return 2
-
-    batch = build_batch(commands, key)
-
-    if args.cmd_file:
-        target = args.cmd_file
-        done_path = os.path.join(os.path.dirname(os.path.abspath(target)),
-                                 "muse-helper-done.txt")
-        before = os.path.getmtime(done_path) if os.path.exists(done_path) else 0
-        with open(target, "w", encoding="utf-8", newline="") as f:
-            f.write(batch)
-    elif args.dir:
-        queue = os.path.join(args.dir, "muse-helper-queue")
-        os.makedirs(queue, exist_ok=True)
-        name = "{}-{}.cmd".format(int(time.time() * 1000), uuid.uuid4().hex[:8])
-        tmp = os.path.join(queue, name + ".tmp")
-        target = os.path.join(queue, name)
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            f.write(batch)
-        os.rename(tmp, target)
-        done_path = target[:-4] + ".done"
-        before = 0
-    else:
-        print("need --dir or --cmd-file", file=sys.stderr)
-        return 2
-
+            commands += [line.rstrip("\n") for line in f if line.strip()]
+    if not commands:
+        commands = ["status"]
+    batch_id = "file-" + uuid.uuid4().hex[:12]
+    batch = muse_client.build_file_batch(entry["brainId"], entry["token"],
+                                         commands, batch_id)
+    directory = os.path.dirname(os.path.abspath(args.cmd_file))
+    done_path = os.path.join(directory, "muse-helper-done.txt")
+    before = os.path.getmtime(done_path) if os.path.exists(done_path) else 0
+    with open(args.cmd_file, "w", encoding="utf-8", newline="") as f:
+        f.write(batch)
     if args.no_wait:
-        print("written: " + target)
+        print("written: " + args.cmd_file)
         return 0
-
     deadline = time.time() + args.timeout
     while time.time() < deadline:
         if os.path.exists(done_path) and os.path.getmtime(done_path) > before:
             with open(done_path, encoding="utf-8", errors="replace") as f:
-                print(f.read(), end="")
-            return 0
+                receipt = f.read()
+            payload = {"id": batch_id, "commands": commands}
+            try:
+                result = muse_client.receipt_to_result(receipt, payload, directory,
+                                                       args.shot)
+            except muse_client.AuthError as exc:
+                print(str(exc), file=sys.stderr)
+                return 3
+            return muse_client.print_result(result, args.shot)
         time.sleep(0.2)
     print("timeout waiting for receipt: " + done_path, file=sys.stderr)
     return 1
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--config" in argv:
+        print("v2 已停用旧共享 key 配置（--config muse-helper-mqtt.json）。\n"
+              "请先用连接卡配对，再用：muse_file.py --dir <小助手数据目录> status",
+              file=sys.stderr)
+        return 2
+    if "--cmd-file" in argv:
+        ap = argparse.ArgumentParser(description="Muse小助手 v2 文件通道（单指令文件模式）")
+        ap.add_argument("--card")
+        ap.add_argument("--card-json")
+        ap.add_argument("--token-file", default=muse_client.DEFAULT_TOKEN_FILE)
+        ap.add_argument("--machine")
+        ap.add_argument("--cmd-file", required=True)
+        ap.add_argument("--batch-file")
+        ap.add_argument("--timeout", type=float, default=120)
+        ap.add_argument("--no-wait", action="store_true")
+        ap.add_argument("--shot", default="muse-helper-shot.jpg")
+        ap.add_argument("commands", nargs="*")
+        return cmd_file_mode(ap.parse_args(argv))
+    # 队列目录模式：翻译成 muse_client 的参数，锁死 file 通道
+    out = ["--channel", "file"]
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--dir" and i + 1 < len(argv):
+            out += ["--file-dir", argv[i + 1]]
+            i += 2
+        elif argv[i] == "--no-wait":
+            print("--no-wait 只支持 --cmd-file 模式", file=sys.stderr)
+            return 2
+        else:
+            out.append(argv[i])
+            i += 1
+    return muse_client.main(out)
 
 
 if __name__ == "__main__":
